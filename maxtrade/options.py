@@ -6,6 +6,7 @@ from time import time
 from typing import Any, Callable
 
 import requests
+from blackscholes import BlackScholesCall, BlackScholesPut
 
 from maxtrade.coindcx import INTERVAL_MS, aggregate_candles, aggregate_four_hour_candles, normalize_candles
 from maxtrade.signals import analyze_candles
@@ -258,16 +259,18 @@ def render_oi_profiles(currency: str, product: str) -> None:
         st.warning('OI unavailable or invalid from the selected provider. Price candles are unaffected.')
 
 
-def render_option_chain(currency: str, key: str) -> None:
-    import pandas as pd
+def render_option_selection(currency: str, key: str) -> tuple[int, int | None]:
     import streamlit as st
 
-    st.subheader(f'{currency} option chain')
-    st.caption(f'Deribit public quotes · premiums in {currency} · strike in USD · CoinDCX options API not connected')
+    labels = {3: '3 days', 7: '1 week (7 days)', 10: '10 days', 15: '15 days'}
+    minimum_days = st.selectbox('Minimum days to expiry', list(labels), format_func=labels.get,
+                                key=f'{key}_minimum_days')
     snapshot_key = f'{key}_chain_snapshot'
     refresh = st.button('Refresh option chain', icon=':material/refresh:', key=f'{key}_chain_load', width='stretch')
     snapshot = st.session_state.get(snapshot_key)
-    if refresh or not snapshot or snapshot['currency'] != currency:
+    now = datetime.now(timezone.utc)
+    age = (now - datetime.fromisoformat(snapshot['fetched'])).total_seconds() if snapshot else 60
+    if refresh or not snapshot or snapshot['currency'] != currency or not 0 <= age < 60:
         st.session_state.pop(snapshot_key, None)
         client = DeribitClient()
         try:
@@ -281,19 +284,41 @@ def render_option_chain(currency: str, key: str) -> None:
             client.session.close()
     snapshot = st.session_state.get(snapshot_key)
     if not snapshot or snapshot['currency'] != currency:
-        return
-    expiries = sorted({row['Expiry UTC'] for row in snapshot['rows']})
+        return minimum_days, None
+    expiries = sorted({row['Expiry UTC'] for row in snapshot['rows']
+                       if minimum_days * 86400 <= (datetime.fromisoformat(row['Expiry UTC']) - now).total_seconds() <= 45 * 86400})
+    if not expiries:
+        st.info(f'No available {currency} expiries between {minimum_days} and 45 days.')
+        return minimum_days, None
     expiry_key = f'{key}_chain_expiry'
     if st.session_state.get(expiry_key) not in expiries:
         st.session_state[expiry_key] = expiries[0]
     expiry = st.selectbox('Expiry date (UTC)', expiries,
                          format_func=lambda value: datetime.fromisoformat(value).strftime('%d %b %Y · %H:%M UTC'),
                          key=expiry_key)
+    return minimum_days, int(datetime.fromisoformat(expiry).timestamp() * 1000)
+
+
+def render_option_chain(currency: str, key: str, selection: tuple[int, int | None] | None = None) -> None:
+    import pandas as pd
+    import streamlit as st
+
+    st.subheader(f'{currency} option chain')
+    st.caption(f'Deribit public quotes · premiums in {currency} · strike in USD · CoinDCX options API not connected')
+    minimum_days, expiry_ms = render_option_selection(currency, key) if selection is None else selection
+    snapshot = st.session_state.get(f'{key}_chain_snapshot')
+    if expiry_ms is None or not snapshot or snapshot['currency'] != currency:
+        return
+    expiry = st.session_state[f'{key}_chain_expiry']
     rows = [row for row in snapshot['rows'] if row['Expiry UTC'] == expiry]
     scan_rows = (st.session_state.get('scan_results', [])
                  if key == 'signals' and st.session_state.get('scan_product') == 'Options'
                  and st.session_state.get('scan_currency') == currency
                  else st.session_state.get('chart_snapshot', {}).get('contracts', []) if key == 'chart' else [])
+    saved_selection = (st.session_state.get('scan_option_settings') if key == 'signals' else
+                       st.session_state.get('chart_snapshot', {}).get('option_settings'))
+    if saved_selection is not None and saved_selection != (minimum_days, expiry_ms):
+        scan_rows = []
     signals = {row['Market']: row for row in scan_rows if row.get('Source') == 'Deribit'}
     now = datetime.now(timezone.utc)
     def fresh(value: str | None, maximum_age: int) -> bool:
@@ -314,12 +339,22 @@ def render_option_chain(currency: str, key: str) -> None:
                        and datetime.fromisoformat(expiry) > now)
             if signal and not fresh(signal.get('Quote UTC'), 300):
                 signal = None
+            if signal and signal.get('Signal') in {'CALL BUY', 'PUT BUY'}:
+                from maxtrade.notifications import crypto_signal_alert
+                interval = (st.session_state.get('scan_interval', '1h') if key == 'signals' else
+                            st.session_state.get('chart_snapshot', {}).get('selection', ('Options', '1h', currency))[1])
+                if crypto_signal_alert('Options', interval, signal, now) is None:
+                    signal = None
             if not current and row.get(f'{side} quote status') == 'CURRENT':
                 row[f'{side} quote status'] = 'STALE'
             row[f'{side} signal'] = signal.get('Signal', 'NOT SCANNED') if signal and current else 'NOT SCANNED' if current else 'UNAVAILABLE'
             row[f'{side} comment'] = (signal.get('Reason', '') if signal and current else
                                       'Run a contract scan; buy approval nahi.' if current else 'Quote stale ya unavailable; entry nahi.')
             row[f'{side} premium levels'] = 'N/A: premium entry/TP/SL strategy not available'
+            if signal and current and signal.get('Signal') in {'CALL BUY', 'PUT BUY'}:
+                row[f'{side} premium levels'] = (
+                    f"BUY {signal['Entry']:.8g} / SL {signal['Stop']:.8g} / TP {signal['Target']:.8g} {currency}; "
+                    f"rank {signal.get('Premium rank', 'N/A')}, modeled net {signal['Modeled net return %']:.2f}%")
         annotated.append(row)
     rows = annotated
     strikes = sorted({row['Strike USD'] for row in rows})
@@ -352,11 +387,54 @@ def render_option_chain(currency: str, key: str) -> None:
                        icon=':material/download:', key=f'{key}_chain_csv')
 
 
+def premium_plan(row: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        quoted = datetime.fromisoformat(row['Quote UTC'])
+        expiry = datetime.fromisoformat(row['Expiry UTC'])
+        if quoted.tzinfo is None or expiry.tzinfo is None:
+            return None
+        days = (expiry - quoted).total_seconds() / 86400
+        spot, strike, iv, bid, ask, stop_spot, target_spot = [finite_number(row[field]) for field in (
+            'Underlying price USD', 'Strike USD', 'IV %', 'Bid', 'Ask', 'Underlying stop', 'Underlying target')]
+        if (not 3 <= days <= 45 or min(spot, strike, iv, bid, ask, stop_spot, target_spot) <= 0
+                or bid > ask or row['Type'] not in {'CALL', 'PUT'}):
+            return None
+        is_call = row['Type'] == 'CALL'
+        if not (stop_spot < spot < target_spot if is_call else target_spot < spot < stop_spot):
+            return None
+        pricing = BlackScholesCall if is_call else BlackScholesPut
+        reference = pricing(S=spot, K=strike, T=days / 365, r=0, sigma=iv / 100).price() / spot
+        if reference <= 0:
+            return None
+        levels = [bid * pricing(S=level, K=strike, T=(days - 1) / 365,
+                                r=0, sigma=iv * .9 / 100).price() / level / reference
+                  for level in (stop_spot, target_spot)]
+        stop, target = levels
+        if not all(isfinite(level) for level in levels) or not 0 < stop < bid <= ask < target:
+            return None
+        def net_exit(premium: float) -> float:
+            fill = premium * .98
+            return fill - min(.0003, fill * .125)
+        cost = ask + min(.0003, ask * .125)
+        profit, risk = net_exit(target) - cost, cost - net_exit(stop)
+        if profit <= 0 or risk <= 0 or profit / risk < 1.5:
+            return None
+        return {'Entry': ask, 'Stop': stop, 'Target': target,
+                'Premium model': 'BS-24h-IV90-v1', 'Model horizon hours': 24,
+                'Modeled net return %': profit / cost * 100,
+                'Modeled loss %': risk / cost * 100, 'Modeled net R:R': profit / risk}
+    except (KeyError, TypeError, ValueError, OverflowError, ZeroDivisionError):
+        return None
+
+
 def scan_options(client: DeribitClient, currency: str, interval: str, limit: int,
                  progress: Callable[[int, int, str], None] | None = None,
-                 now_ms: int | None = None) -> list[dict[str, Any]]:
+                 now_ms: int | None = None, minimum_days: int = 3,
+                 expiry_ms: int | None = None) -> list[dict[str, Any]]:
     if currency not in {"BTC", "ETH"} or interval not in {"1h", "4h"} or not 1 <= limit <= 30:
         raise ValueError("Unsupported options scan settings")
+    if minimum_days not in {3, 7, 10, 15}:
+        raise ValueError("Minimum expiry must be 3, 7, 10 or 15 days")
     supplied_time = now_ms
     now_ms = int(time() * 1000) if now_ms is None else now_ms
     instruments = {}
@@ -365,13 +443,14 @@ def scan_options(client: DeribitClient, currency: str, interval: str, limit: int
         if (instrument.get("is_active") is True and instrument.get("state") == "open"
                 and instrument.get("kind") == "option" and instrument.get("base_currency") == currency
                 and instrument.get("quote_currency") == currency
-                and instrument.get("option_type") in {"call", "put"} and 7 <= days <= 45):
+                and instrument.get("option_type") in {"call", "put"} and minimum_days <= days <= 45
+                and (expiry_ms is None or instrument['expiration_timestamp'] == expiry_ms)):
             instruments[instrument["instrument_name"]] = instrument
     summaries = {row["instrument_name"]: row for row in client.summaries(currency)
                  if row.get("instrument_name") in instruments}
     selected = sorted(summaries, key=lambda name: finite_number(summaries[name].get("volume_usd", 0)), reverse=True)[:limit]
     if not selected:
-        raise ValueError("No open 7-45 day options contracts matched the Deribit feed")
+        raise ValueError(f"No open {minimum_days}-45 day options contracts matched the selected expiry")
     candles = client.underlying_candles(currency, interval)
     trend = analyze_candles(candles, allow_short=True)
     results = []
@@ -385,6 +464,7 @@ def scan_options(client: DeribitClient, currency: str, interval: str, limit: int
             "Type": instrument["option_type"].upper(), "Strike USD": finite_number(instrument["strike"]),
             "Expiry UTC": datetime.fromtimestamp(instrument["expiration_timestamp"] / 1000, timezone.utc).isoformat(),
             "Days to expiry": round((instrument["expiration_timestamp"] - now_ms) / 86400000, 2),
+            "Minimum expiry days": minimum_days,
             "Signal": "DATA ERROR", "Price": None, "Entry": None, "Stop": None, "Target": None,
             "Underlying trend": trend.action, "RSI": trend.rsi,
         }
@@ -412,6 +492,8 @@ def scan_options(client: DeribitClient, currency: str, interval: str, limit: int
             eligible = spread <= 10 and interest >= 10 and volume > 0 and 0.25 <= abs(greeks["delta"]) <= 0.75
             row.update({
                 "Price": mark, "Bid": bid, "Ask": ask, "Spread %": round(spread, 2),
+                "Bid size": finite_number(ticker['best_bid_amount']),
+                "Ask size": finite_number(ticker['best_ask_amount']),
                 "IV %": iv, "Delta": greeks["delta"], "Gamma": greeks["gamma"],
                 "Theta": greeks["theta"], "Vega": greeks["vega"], "Open interest": interest,
                 "24h volume": volume, "Quote UTC": datetime.fromtimestamp(ticker["timestamp"] / 1000, timezone.utc).isoformat(),
@@ -419,9 +501,30 @@ def scan_options(client: DeribitClient, currency: str, interval: str, limit: int
                 "Reason": "Trend-aligned research candidate; not a valuation or execution signal."
                           if aligned and eligible else "Underlying trend or spread/delta/liquidity filters do not qualify.",
             })
+            if aligned and eligible:
+                try:
+                    row['Underlying price USD'] = finite_number(ticker.get('index_price'))
+                except (TypeError, ValueError):
+                    row['Underlying price USD'] = None
+                plan = premium_plan(row)
+                closed = row['Signal candle time'] + INTERVAL_MS[interval]
+                current = (closed <= quote_now < closed + INTERVAL_MS[interval]
+                           and instrument['expiration_timestamp'] - quote_now >= minimum_days * 86400000)
+                if plan and current:
+                    row.update(plan)
+                    row['Signal'] = f"{row['Type']} BUY"
+                    row['Reason'] = ('24h premium scenario: live ask entry, bid-anchored Black-Scholes, '
+                                     'zero rate, IV -10%, exit slippage 2%, modeled taker fees. '
+                                     'Net reward/risk >=1.5; conditional estimate, not guaranteed profit.')
+                else:
+                    row['Reason'] = ('Trend-aligned WATCH only: fresh premium pricing inputs or '
+                                     'a positive 24h plan with net reward/risk >=1.5 unavailable.')
         except (requests.RequestException, KeyError, TypeError, ValueError) as error:
             row["Reason"] = str(error)
         results.append(row)
         if progress:
             progress(len(results), len(selected), name)
+    results.sort(key=lambda row: row.get('Modeled net return %', float('-inf')), reverse=True)
+    for rank, row in enumerate((item for item in results if item['Signal'] in {'CALL BUY', 'PUT BUY'}), 1):
+        row['Premium rank'] = rank
     return results

@@ -751,13 +751,17 @@ class DashboardTests(unittest.TestCase):
             self.assertTrue(any("does not match" in item.value for item in app.caption))
 
     def test_chart_options_refresh_and_selection_invalidation(self):
+        from datetime import datetime, timedelta, timezone
         from time import time
+        now = datetime.now(timezone.utc)
+        chain = [{'Expiry UTC': (now + timedelta(days=days)).isoformat(), 'Strike USD': 100} for days in (8, 21)]
         end = int(time() * 1000) // 3600000 * 3600000
         candles = [{"time": end - (80 - index) * 3600000, "open": 100 + index * .1,
                     "high": 102 + index * .1, "low": 98 + index * .1,
                     "close": 100 + index * .1} for index in range(80)]
         with patch("maxtrade.chart_page.DeribitClient") as client, \
-            patch("maxtrade.chart_page.scan_options", return_value=[]), \
+            patch("maxtrade.chart_page.scan_options", return_value=[]) as scanner, \
+            patch('maxtrade.options.option_chain', return_value=chain), \
             patch("maxtrade.options.render_oi_profiles"):
             client.return_value.underlying_candles.return_value = candles
             app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20)
@@ -768,6 +772,17 @@ class DashboardTests(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertEqual(len(app.get("plotly_chart")), 1)
             self.assertTrue(client.return_value.session.close.called)
+            self.assertEqual(scanner.call_args.kwargs['minimum_days'], 3)
+            self.assertEqual(scanner.call_args.kwargs['expiry_ms'], int((now + timedelta(days=8)).timestamp() * 1000))
+            scanned = scanner.call_count
+            app.button(key='chart_zoom_in').click().run()
+            self.assertEqual(scanner.call_count, scanned)
+            app.selectbox(key='chart_chain_expiry').select(chain[1]['Expiry UTC']).run()
+            self.assertEqual(scanner.call_count, scanned + 1)
+            self.assertEqual(scanner.call_args.kwargs['expiry_ms'], int((now + timedelta(days=21)).timestamp() * 1000))
+            app.selectbox(key='chart_minimum_days').select(15).run()
+            self.assertEqual(scanner.call_count, scanned + 2)
+            self.assertEqual(scanner.call_args.kwargs['minimum_days'], 15)
             next(widget for widget in app.selectbox if widget.label == "Chart underlying").select("ETH").run()
             self.assertEqual(len(app.get("plotly_chart")), 1)
             self.assertEqual(app.session_state["chart_snapshot"]["selection"], ("Options", "1h", "ETH"))
@@ -778,15 +793,20 @@ class DashboardTests(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertEqual(len(app.get("plotly_chart")), 1)
             self.assertTrue(any("showing saved snapshot" in warning.value for warning in app.warning))
+            app.selectbox(key='chart_minimum_days').select(7).run()
+            self.assertTrue(any('saved plans hidden' in warning.value for warning in app.warning))
             next(widget for widget in app.selectbox if widget.label == "Chart underlying").select("BTC").run()
             self.assertEqual(len(app.get("plotly_chart")), 0)
             self.assertTrue(any("no signal generated" in error.value for error in app.error))
 
     def test_options_state_has_enabled_scan_and_underlying_selection(self):
-        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20).run()
-        app.radio[0].set_value("Options").run()
+        from datetime import datetime, timedelta, timezone
+        rows = [{'Expiry UTC': (datetime.now(timezone.utc) + timedelta(days=8)).isoformat(), 'Strike USD': 85000}]
+        with patch('maxtrade.options.option_chain', return_value=rows), patch('maxtrade.options.DeribitClient'):
+            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20).run()
+            app.radio[0].set_value("Options").run()
         self.assertFalse(app.exception)
-        self.assertFalse(app.button[0].disabled)
+        self.assertFalse(next(button for button in app.button if button.label == 'Scan markets now').disabled)
         self.assertFalse(app.selectbox[1].disabled)
         self.assertEqual(app.selectbox[1].value, 10)
         underlying = next(widget for widget in app.selectbox if widget.label == "Underlying")
@@ -794,21 +814,44 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(any("premiums in BTC" in caption.value for caption in app.caption))
 
     def test_options_scan_uses_deribit_and_hides_stale_currency_results(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+        chain = [{'Expiry UTC': (now + timedelta(days=days)).isoformat(), 'Strike USD': 85000} for days in (8, 21)]
         rows = [{"Market": "BTC-TEST-C", "Source": "Deribit", "Signal": "WATCH CALL",
                  "Premium currency": "BTC", "Price": .0205, "Bid": .02, "Ask": .021,
                  "Reason": "Research candidate"}]
         with patch("maxtrade.options.scan_options", return_value=rows) as scanner, \
+            patch('maxtrade.options.option_chain', return_value=chain), \
                 patch("maxtrade.options.DeribitClient"), patch("maxtrade.history.ScanHistory") as history:
             history.return_value.worker_status.return_value = None
             app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20).run()
             app.radio[0].set_value("Options").run()
-            app.button[0].click().run()
+            app.selectbox(key='signals_minimum_days').select(7).run()
+            next(button for button in app.button if button.label == 'Scan markets now').click().run()
             self.assertFalse(app.exception)
             self.assertEqual(scanner.call_args.args[1:4], ("BTC", "1h", 10))
+            self.assertEqual(scanner.call_args.kwargs['minimum_days'], 7)
+            self.assertEqual(scanner.call_args.kwargs['expiry_ms'], int((now + timedelta(days=8)).timestamp() * 1000))
             self.assertTrue(any("WATCH CALL" in item.value for item in app.caption))
+            app.selectbox(key='signals_minimum_days').select(15).run()
+            self.assertTrue(any('Settings changed' in item.value for item in app.info))
+            self.assertFalse(any('WATCH CALL' in item.value for item in app.caption))
+            next(button for button in app.button if button.label == 'Scan markets now').click().run()
+            self.assertEqual(scanner.call_args.kwargs['minimum_days'], 15)
+            self.assertEqual(scanner.call_args.kwargs['expiry_ms'], int((now + timedelta(days=21)).timestamp() * 1000))
             next(widget for widget in app.selectbox if widget.label == "Underlying").select("ETH").run()
             self.assertTrue(any("Settings changed" in item.value for item in app.info))
             self.assertFalse(any("WATCH CALL" in item.value for item in app.caption))
+
+    def test_options_scan_disabled_without_an_eligible_expiry(self):
+        with patch('maxtrade.options.option_chain', return_value=[]), \
+                patch('maxtrade.options.DeribitClient'), patch('maxtrade.options.scan_options') as scanner:
+            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py'), default_timeout=20).run()
+            app.radio(key='market_type').set_value('Options').run()
+            self.assertFalse(app.exception)
+            self.assertTrue(next(button for button in app.button if button.label == 'Scan markets now').disabled)
+            self.assertTrue(any('No available BTC expiries' in item.value for item in app.info))
+            scanner.assert_not_called()
 
     def test_signal_filters_preserve_snapshot_and_csv_access(self):
         rows = [{"Market": "BTCUSDT", "Signal": "LONG", "Reason": "Trend aligned"},
@@ -838,6 +881,19 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("&lt;script&gt;", card)
         self.assertNotIn("<script>", card)
         self.assertNotIn("<span>Stop</span>", card)
+
+    def test_options_buy_card_and_list_show_native_premium_levels(self):
+        from maxtrade.presentation import signal_evidence
+        for action, currency in [('CALL BUY', 'BTC'), ('PUT BUY', 'ETH')]:
+            row = {'Market': f'{currency}-TEST', 'Source': 'Deribit', 'Signal': action,
+                   'Premium currency': currency, 'Entry': .021, 'Stop': .005, 'Target': .06,
+                   'Premium rank': 1, 'Modeled net return %': 170, 'Modeled net R:R': 2.5}
+            for html in (signal_card(row), signal_evidence(row)):
+                self.assertIn(f'0.021 {currency}', html)
+                self.assertIn(f'0.005 {currency}', html)
+                self.assertIn('Sell target', html)
+                self.assertIn('Not guaranteed', html)
+                self.assertNotIn('Abhi entry nahi', html)
 
     def test_card_escapes_exchange_text_and_shows_missing_values(self):
         html = signal_card({"Market": "<script>alert(1)</script>", "Signal": "DATA ERROR", "Reason": "<b>bad feed</b>", "Price": None})

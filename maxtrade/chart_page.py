@@ -19,7 +19,7 @@ from maxtrade.charts import candle_figure, chart_analysis, signal_records
 from maxtrade.backtest import ReplaySettings, replay
 from maxtrade.performance import replay_performance
 from maxtrade.coindcx import CoinDCXClient, INTERVAL_MS, normalize_candles
-from maxtrade.options import DeribitClient, scan_options, render_option_chain
+from maxtrade.options import DeribitClient, scan_options, render_option_chain, render_option_selection
 from maxtrade.presentation import display_number, signal_card, render_paper_blockers
 from maxtrade.scanner import QUOTE_CURRENCIES
 from maxtrade.research import render_market_research
@@ -659,8 +659,11 @@ def render_chart_snapshot(product: str, interval: str, pair: str, live: bool, wo
         st.session_state['chart_price_zoom'] = 1.0
         st.session_state['chart_price_offset'] = 0.0
     previous = st.session_state.get("chart_snapshot")
+    option_settings = render_option_selection(pair, 'chart') if product == 'Options' and interval in ('1h', '4h') else None
+    chain_refresh = bool(st.session_state.get('chart_chain_load')) if option_settings else False
     refresh_failed = False
-    if refresh or live or not previous or previous["selection"] != selection:
+    if (refresh or live or chain_refresh or not previous or previous["selection"] != selection
+            or previous.get('option_settings') != option_settings):
         client = DeribitClient() if product == "Options" else CoinDCXClient()
         try:
             with st.spinner("Loading market candles…"):
@@ -675,15 +678,20 @@ def render_chart_snapshot(product: str, interval: str, pair: str, live: bool, wo
                 analyses = chart_analysis(candles, interval, allow_short=product != "Spot")
                 st.session_state["chart_snapshot"] = {"selection": selection, "candles": candles, "analyses": analyses,
                                                      "display_candles": display_candles,
+                                                     "option_settings": option_settings,
                                                      "fetched": datetime.now(timezone.utc).isoformat(timespec="seconds")}
                 if product == "Options" and interval in ('1h', '4h'):
                     try:
+                        if option_settings[1] is None:
+                            raise ValueError('No eligible expiry selected; premium plans unavailable.')
                         age = (datetime.now(timezone.utc) - datetime.fromisoformat(previous["contracts_fetched"])).total_seconds() if previous and previous.get("contracts_fetched") else 60
-                        if not refresh and previous and previous["selection"] == selection and age < 60:
+                        if (not refresh and not chain_refresh and previous and previous["selection"] == selection
+                                and previous.get('option_settings') == option_settings and age < 60):
                             contracts = previous["contracts"]
                             fetched = previous["contracts_fetched"]
                         else:
-                            contracts = scan_options(client, pair, interval, 10)
+                            contracts = scan_options(client, pair, interval, 10,
+                                                     minimum_days=option_settings[0], expiry_ms=option_settings[1])
                             fetched = datetime.now(timezone.utc).isoformat(timespec="seconds")
                         st.session_state["chart_snapshot"].update(contracts=contracts, contracts_fetched=fetched)
                     except (requests.RequestException, KeyError, TypeError, ValueError) as error:
@@ -798,6 +806,18 @@ def render_chart_snapshot(product: str, interval: str, pair: str, live: bool, wo
     render_trade_status(product, pair, latest, stale or refresh_failed)
     st.caption(f"Data: {'STALE' if stale else 'REFRESH FAILED · saved snapshot' if refresh_failed else 'FRESH'} · "
                f"Last closed candle {close_time.isoformat(timespec='minutes')} · fetched {snapshot['fetched']}")
+    if product == 'Options' and interval in ('1h', '4h'):
+        render_option_chain(pair, 'chart', option_settings)
+        st.subheader('Contract premium plans')
+        st.caption('Ranked 24h scenarios among scanned liquid contracts; BTC/ETH premium, not underlying USD. WATCH has no premium plan. No guaranteed return or automated order.')
+        if refresh_failed or snapshot.get('option_settings') != option_settings:
+            st.warning('Matching fresh contract plans unavailable; saved plans hidden.')
+        elif snapshot.get('contract_error'):
+            st.warning(f"Contract quotes unavailable: {snapshot['contract_error']}")
+        else:
+            st.markdown('<div class="signal-grid">' + ''.join(signal_card(row) for row in snapshot.get('contracts', [])) + '</div>',
+                        unsafe_allow_html=True)
+            st.caption(f"Contract quotes fetched {snapshot['contracts_fetched']} · snapshot, not streaming. Options may lose their full premium.")
     if workspace:
         return
     if latest.action not in {'LONG', 'SHORT'} and records and st.session_state.get('chart_signals', True):
@@ -824,17 +844,7 @@ def render_chart_snapshot(product: str, interval: str, pair: str, live: bool, wo
     st.caption(f"{interval} completed candle · {close_time.isoformat(timespec='minutes')} · "
                f"{'USD underlying, not option premium' if product == 'Options' else 'Market quote currency'} · "
                "Technical research only, not paper approval or an exchange order.")
-    if product == "Options" and interval in ('1h', '4h'):
-        render_option_chain(pair, 'chart')
-        st.subheader("Contract watchlist")
-        st.caption("CALL/PUT bias is underlying direction only. WATCH labels also require current contract liquidity and delta filters; not premium entry/exit signals.")
-        if snapshot.get("contract_error"):
-            st.warning(f"Contract quotes unavailable: {snapshot['contract_error']}")
-        else:
-            st.markdown('<div class="signal-grid">' + ''.join(signal_card(row) for row in snapshot.get("contracts", [])) + '</div>',
-                        unsafe_allow_html=True)
-            st.caption(f"Contract quotes fetched {snapshot['contracts_fetched']} · refreshed at most once per minute automatically. Options may lose their full premium.")
-    elif product != 'Options' and interval in ('1h', '4h'):
+    if product != 'Options' and interval in ('1h', '4h'):
         render_replay(snapshot, interval, product)
     with st.expander("Research rules"):
         st.write("Chart indicators and setup markers use completed candles. Technical arrows are separate from saved paper fills. Drawings are stored in this browser per market and timeframe, not orders or trading instructions.")

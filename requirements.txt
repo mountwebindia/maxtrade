@@ -8,3 +8,4 @@ backtesting>=0.6.5,<0.7
 scikit-learn>=1.5,<2
 pandas-market-calendars>=5.1,<6
 yfinance>=0.2.65,<2
+blackscholes>=0.2.2,<0.3

@@ -15,7 +15,8 @@ def crypto_signal_alert(product: str, interval: str, row: dict, now: datetime) -
     if product not in {'Futures', 'Options'} or interval not in INTERVAL_MS or now.tzinfo is None:
         return None
     action = row.get('Signal')
-    directions = {'LONG': 'LONG', 'SHORT': 'SHORT'} if product == 'Futures' else {'WATCH CALL': 'LONG', 'WATCH PUT': 'SHORT'}
+    directions = ({'LONG': 'LONG', 'SHORT': 'SHORT'} if product == 'Futures' else
+                  {'WATCH CALL': 'LONG', 'WATCH PUT': 'SHORT', 'CALL BUY': 'LONG', 'PUT BUY': 'SHORT'})
     if action not in directions or (product == 'Options' and interval not in {'1h', '4h'}):
         return None
     try:
@@ -40,22 +41,51 @@ def crypto_signal_alert(product: str, interval: str, row: dict, now: datetime) -
             currency = row['Underlying currency']
             quote = datetime.fromisoformat(row['Quote UTC'])
             expiry = datetime.fromisoformat(row['Expiry UTC'])
+            minimum_days = row.get('Minimum expiry days', 3)
             if (currency not in {'BTC', 'ETH'} or row.get('Source') != 'Deribit'
                     or not symbol.startswith(currency + '-') or row['Market'] != symbol
-                    or row['Underlying trend'] != direction or action != 'WATCH ' + row['Type']
+                    or row['Underlying trend'] != direction
+                    or action not in {'WATCH ' + row['Type'], row['Type'] + ' BUY'}
                     or quote.tzinfo is None or expiry.tzinfo is None
-                    or not -30 <= (now - quote).total_seconds() < 300 or expiry <= now):
+                    or not -30 <= (now - quote).total_seconds() < 300
+                    or minimum_days not in {3, 7, 10, 15}
+                    or not minimum_days * 86400 <= (expiry - now).total_seconds() <= 45 * 86400):
                 return None
             bid, ask = float(row['Bid']), float(row['Ask'])
             if not all(math.isfinite(value) for value in (bid, ask)) or not 0 < bid <= ask:
                 return None
-            expires = min(expires, quote + timedelta(minutes=5), expiry).astimezone(timezone.utc)
-            detail = (f"Deribit | {symbol} | Strike USD: {row['Strike USD']} | Expiry: {row['Expiry UTC']}\n"
+            expires = min(expires, quote + timedelta(minutes=5), expiry - timedelta(days=minimum_days)).astimezone(timezone.utc)
+            detail = (f"{currency} | Deribit | {symbol} | Strike USD: {row['Strike USD']} | Expiry: {row['Expiry UTC']}\n"
                       f"Bid: {bid:.8g} | Ask: {ask:.8g} {currency} | Quote: {row['Quote UTC']}\n"
-                      f'Underlying {direction} (USD): {entry:.8g} | SL: {stop:.8g} | TP: {target:.8g}\n'
-                      'Abhi option kharidne/bechne ka signal nahi; premium entry/SL/TP available nahi.\n'
-                      'Underlying levels option ke kharidne/bechne ke prices nahi hain.\n'
-                      'WATCH only, not CALL/PUT buy approval.\n')
+                      f'Underlying {direction} (USD): {entry:.8g} | SL: {stop:.8g} | TP: {target:.8g}\n')
+            if action in {'CALL BUY', 'PUT BUY'}:
+                from maxtrade.options import premium_plan
+                plan = premium_plan(row)
+                if (plan is None or row.get('Premium currency') != currency
+                        or row.get('Premium model') != plan['Premium model']
+                        or any(not math.isclose(float(row[field]), value, rel_tol=1e-9)
+                               for field, value in plan.items() if isinstance(value, (int, float)))):
+                    return None
+                delta, interest, volume, bid_size, ask_size = [float(row[field]) for field in
+                    ('Delta', 'Open interest', '24h volume', 'Bid size', 'Ask size')]
+                if (not all(math.isfinite(value) for value in (delta, interest, volume, bid_size, ask_size))
+                        or not .25 <= abs(delta) <= .75 or (delta > 0) != (row['Type'] == 'CALL')
+                        or interest < 10 or min(volume, bid_size, ask_size) <= 0
+                        or (ask - bid) / ((ask + bid) / 2) > .1):
+                    return None
+                detail += (f"Kharido ({row['Type']} premium): {plan['Entry']:.8g} {currency}\n"
+                           f"Profit book (modeled): {plan['Target']:.8g} {currency} par becho\n"
+                           f"Stop-loss / SL: {plan['Stop']:.8g} {currency} par bech kar close karo\n"
+                           f"Modeled net return: {plan['Modeled net return %']:.2f}% | "
+                           f"Net reward/risk: {plan['Modeled net R:R']:.2f}\n"
+                           f"Rank: {row.get('Premium rank', 'N/A')} among scanned liquid contracts only\n"
+                           '24h scenario, zero rate, IV -10%, exit slippage 2%; modeled taker fees included.\n'
+                           'Target/SL na aaye to 24h par exit review; entry miss ho to chase mat karo.\n'
+                           'Estimated prices, guaranteed benefit nahi. SL fill guaranteed nahi; full premium loss possible.\n')
+            else:
+                detail += ('Abhi option kharidne/bechne ka signal nahi; premium entry/SL/TP available nahi.\n'
+                           'Underlying levels option ke kharidne/bechne ke prices nahi hain.\n'
+                           'WATCH only, not CALL/PUT buy approval.\n')
         else:
             if direction == 'LONG':
                 steps = (f'Kharido (LONG entry): {entry:.8g}\n'

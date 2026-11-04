@@ -57,7 +57,7 @@ def signal_evidence(row: dict[str, Any]) -> str:
     action = str(row.get('Signal', 'NO TRADE'))
     decision = {'LONG': 'BUY setup', 'SHORT': 'SELL setup', 'NO TRADE': 'WAIT',
                 'DATA ERROR': 'DATA UNAVAILABLE', 'WATCH CALL': 'WATCH CALL',
-                'WATCH PUT': 'WATCH PUT'}.get(action, 'UNAVAILABLE')
+                'WATCH PUT': 'WATCH PUT', 'CALL BUY': 'CALL BUY', 'PUT BUY': 'PUT BUY'}.get(action, 'UNAVAILABLE')
     reason = escape(str(row.get('Reason') or 'Decision evidence unavailable.'))
     evidence = f'<div class="decision-line"><strong>{decision}</strong><span>Research only</span></div><p class="decision-reason">{reason}</p>'
     if row.get('Source') != 'Deribit':
@@ -78,6 +78,17 @@ def signal_evidence(row: dict[str, Any]) -> str:
             evidence += f'<p class="decision-meta">Closed candle · {candle:%d %b %Y %H:%M} UTC</p>'
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             evidence += '<p class="decision-meta">Closed-candle time unavailable</p>'
+    elif action in {'CALL BUY', 'PUT BUY'}:
+        currency = escape(str(row.get('Premium currency', '')))
+        evidence += '<div class="decision-levels">' + ''.join(
+            f'<div><span>{label}</span><strong>{display_number(row.get(field))} {currency}</strong></div>'
+            for label, field in [('Buy premium', 'Entry'), ('Sell SL', 'Stop'), ('Sell target', 'Target')]
+        ) + '</div>'
+        evidence += (f'<p class="decision-meta">Rank {display_number(row.get("Premium rank"), 0)} among scanned contracts · '
+                     f'Modeled net {display_number(row.get("Modeled net return %"), 2)}% · '
+                     f'Net reward/risk {display_number(row.get("Modeled net R:R"), 2)}</p>'
+                     f'<p class="decision-meta">Quote {escape(str(row.get("Quote UTC", "N/A")))} · '
+                     '24h scenario / exit review · Not guaranteed; full premium loss possible.</p>')
     quality = row.get('Quality')
     if isinstance(quality, dict) and isinstance(quality.get('blockers'), list) and quality['blockers']:
         blockers = ''.join(f'<li>{escape(str(blocker))}</li>' for blocker in quality['blockers'])
@@ -158,7 +169,7 @@ def render_market_list(rows: list[dict[str, Any]], key: str) -> None:
     visible = [row for row in rows if query.casefold() in str(row.get('Market', '')).casefold()
                and (not only_saved or row.get('Market') in favorites)]
     if order == 'Setups first':
-        visible = sorted(visible, key=lambda row: row.get('Signal') not in {'LONG', 'SHORT', 'WATCH CALL', 'WATCH PUT'})
+        visible = sorted(visible, key=lambda row: row.get('Signal') not in {'LONG', 'SHORT', 'WATCH CALL', 'WATCH PUT', 'CALL BUY', 'PUT BUY'})
     elif order == 'Data errors first':
         visible = sorted(visible, key=lambda row: row.get('Signal') != 'DATA ERROR')
     if not visible:
@@ -202,7 +213,7 @@ def display_number(value: Any, decimals: int | None = None) -> str:
 
 def signal_card(row: dict[str, Any]) -> str:
     action = str(row.get("Signal", "NO TRADE"))
-    style = {"LONG": "long", "WATCH CALL": "long", "SHORT": "short", "WATCH PUT": "short", "DATA ERROR": "error"}.get(action, "neutral")
+    style = {"LONG": "long", "WATCH CALL": "long", "CALL BUY": "long", "SHORT": "short", "WATCH PUT": "short", "PUT BUY": "short", "DATA ERROR": "error"}.get(action, "neutral")
     market = escape(str(row.get("Market", "Unknown")))
     reason = escape(str(row.get("Reason", "")))
     if row.get("Source") == "Deribit":
@@ -212,12 +223,14 @@ def signal_card(row: dict[str, Any]) -> str:
             for label in ["Bid", "Ask", "Spread %", "IV %", "Delta", "Open interest"]
         )
         expiry = escape(str(row.get("Expiry UTC", "")))
+        decision = (signal_evidence(row) if action in {'CALL BUY', 'PUT BUY'} else
+                f'<p>{reason}</p><p>{"CALL ko watch karein; buy approval nahi." if action == "WATCH CALL" else "PUT ko watch karein; buy approval nahi." if action == "WATCH PUT" else "Abhi entry nahi; qualifying setup ka wait karein."}</p>')
         return (
             f'<article class="signal-card signal-{style}"><div class="card-top"><strong>{market}</strong>'
             f'<span class="badge {style}">{escape(action)}</span></div>'
             f'<div class="card-price">{display_number(row.get("Price"))} {currency}</div>'
             f'<p>Deribit · Strike ${display_number(row.get("Strike USD"))} · {display_number(row.get("Days to expiry"), 2)} days</p>'
-            f'<p>{reason}</p><p>{"CALL ko watch karein; buy approval nahi." if action == "WATCH CALL" else "PUT ko watch karein; buy approval nahi." if action == "WATCH PUT" else "Abhi entry nahi; qualifying setup ka wait karein."}</p>'
+            f'{decision}'
             f'<div class="risk-grid">{details}</div><details><summary>Contract details</summary>'
             f'<p>Expiry {expiry}</p><p>Options can lose their full premium.</p></details></article>'
         )

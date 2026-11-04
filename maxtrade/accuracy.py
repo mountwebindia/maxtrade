@@ -103,7 +103,7 @@ def update_outcomes(history, client, now_ms: int) -> list[str]:
                 key = (record['product'], pair)
                 if options:
                     if (record.get('accuracy_basis') != 'options-underlying-v1' or pair not in {'BTC', 'ETH'}
-                            or record['action'] not in {'WATCH CALL', 'WATCH PUT'}):
+                            or record['action'] not in {'WATCH CALL', 'WATCH PUT', 'CALL BUY', 'PUT BUY'}):
                         raise ValueError('Missing options underlying provenance')
                     if options_client is None:
                         from maxtrade.options import DeribitClient
@@ -115,7 +115,7 @@ def update_outcomes(history, client, now_ms: int) -> list[str]:
                     continue
                 if key not in cache:
                     cache[key] = fetch(pair, '1h', count=480)
-                prediction = dict(record, action='LONG' if record['action'] == 'WATCH CALL' else 'SHORT') if options else record
+                prediction = dict(record, action='LONG' if record['action'] in {'WATCH CALL', 'CALL BUY'} else 'SHORT') if options else record
                 outcome = evaluate_prediction(prediction, cache[key], now_ms)
                 if options:
                     outcome = {field: value for field, value in outcome.items()
@@ -145,7 +145,7 @@ def render_daily_accuracy(history) -> None:
     product = st.radio('Crypto market', ['Spot', 'Futures', 'Options'], horizontal=True,
                        key='accuracy_product')
     if product == 'Options':
-        st.caption('Options: underlying-direction accuracy only, not option premium profit or buy approval. Deribit perpetual target/stop in USD; WATCH CALL = LONG, WATCH PUT = SHORT. One sample per currency/timeframe/candle/direction, even when several contracts qualify.')
+        st.caption('Options: underlying-direction accuracy only, not option premium profit or buy approval. Deribit perpetual target/stop in USD; CALL BUY / WATCH CALL = LONG, PUT BUY / WATCH PUT = SHORT. One sample per currency/timeframe/candle/direction, even when several contracts qualify. Premium scenario returns are estimates, not measured outcomes.')
     records = [record for record in history.predictions() if record['product'] == product]
     if not records:
         st.info(f"{product}: no trackable predictions yet. Older scans without outcome provenance cannot be scored.")

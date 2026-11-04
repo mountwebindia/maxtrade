@@ -79,7 +79,8 @@ render_daily_accuracy(SimpleNamespace(predictions=lambda: records))
         from maxtrade.accuracy import update_outcomes
         start = 3600000
         for action, stop, target, opening, high, low in [
-                ('WATCH CALL', 90, 120, 100, 125, 95), ('WATCH PUT', 120, 90, 100, 105, 85)]:
+                ('WATCH CALL', 90, 120, 100, 125, 95), ('WATCH PUT', 120, 90, 100, 105, 85),
+                ('CALL BUY', 90, 120, 100, 125, 95), ('PUT BUY', 120, 90, 100, 105, 85)]:
             with self.subTest(action=action):
                 history, coindcx = Mock(), Mock()
                 record = dict(fingerprint='test', product='Options', pair='BTC-TEST',
@@ -170,6 +171,50 @@ render_daily_accuracy(SimpleNamespace(predictions=lambda: records))
         self.assertFalse(app.exception)
         self.assertEqual(len(app.dataframe), 0)
         self.assertIn('Options: no trackable predictions', app.info[0].value)
+
+    def test_premium_buy_alerts_identify_currency_and_validate_saved_levels(self):
+        from datetime import datetime, timezone, timedelta
+        from unittest.mock import patch
+        from maxtrade.options import premium_plan
+        from maxtrade.notifications import crypto_signal_alert, deliver_notifications
+        from maxtrade.settings import TelegramConfig
+        now = datetime(2026, 10, 5, 18, 1, tzinfo=timezone.utc)
+        history = ScanHistory(self.path)
+        for currency, side, direction, stop, target, delta in (
+                ('BTC', 'CALL', 'LONG', 90, 120, .5), ('ETH', 'PUT', 'SHORT', 110, 80, -.5)):
+            row = {'Pair': f'{currency}-TEST-{side[0]}', 'Market': f'{currency}-TEST-{side[0]}',
+                   'Source': 'Deribit', 'Signal': f'{side} BUY', 'Type': side,
+                   'Underlying currency': currency, 'Premium currency': currency,
+                   'Underlying trend': direction, 'Underlying entry': 100, 'Underlying stop': stop,
+                   'Underlying target': target, 'Underlying price USD': 100, 'IV %': 40,
+                   'Bid': .02, 'Ask': .021, 'Strike USD': 100, 'Delta': delta,
+                   'Open interest': 100, '24h volume': 20, 'Bid size': 1, 'Ask size': 1,
+                   'Quote UTC': now.isoformat(), 'Expiry UTC': (now + timedelta(days=14)).isoformat(),
+                   'Minimum expiry days': 3, 'Premium rank': 1,
+                   'Signal candle time': int(now.replace(hour=17, minute=0).timestamp() * 1000)}
+            row.update(premium_plan(row))
+            alert = crypto_signal_alert('Options', '1h', row, now)
+            self.assertIsNotNone(alert)
+            self.assertIn(f'{currency} | Deribit | {row["Pair"]}', alert['message'])
+            self.assertIn(f'Kharido ({side} premium): 0.021 {currency}', alert['message'])
+            self.assertIn('Profit book (modeled)', alert['message'])
+            self.assertIn('full premium loss possible', alert['message'])
+            self.assertEqual(alert['stop'], stop)
+            self.assertNotIn('premium entry/SL/TP available nahi', alert['message'])
+            for change in ({'Entry': .01}, {'Target': float('nan')}, {'Premium model': None},
+                           {'Expiry UTC': (now + timedelta(days=2)).isoformat()},
+                           {'Minimum expiry days': 15}, {'Open interest': 0}, {'Bid size': 0},
+                           {'Quote UTC': (now - timedelta(minutes=6)).isoformat()}):
+                self.assertIsNone(crypto_signal_alert('Options', '1h', {**row, **change}, now))
+            history.save('Options', '1h', 1, now.isoformat(), [row])
+            history.save('Options', '1h', 1, now.isoformat(), [row])
+        self.assertEqual(len(history.recent_alerts()), 2)
+        self.assertEqual(len(history.predictions()), 2)
+        self.assertEqual({record['accuracy_basis'] for record in history.predictions()}, {'options-underlying-v1'})
+        with patch('maxtrade.notifications.send_message') as send:
+            deliver_notifications(history, TelegramConfig('fake-token', 'fake-chat'), now)
+            deliver_notifications(history, TelegramConfig('fake-token', 'fake-chat'), now)
+        self.assertEqual(send.call_count, 2)
 
     def test_confidence_requires_prior_available_nonoverlapping_comparable_outcomes(self):
         import json
