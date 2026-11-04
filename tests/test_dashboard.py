@@ -9,6 +9,39 @@ from maxtrade.settings import azure_openai_config, credential_status
 
 
 class DashboardTests(unittest.TestCase):
+    def test_chart_signal_persistence_skips_repeat_stale_and_spot(self):
+        from datetime import datetime, timezone, timedelta
+        from types import SimpleNamespace
+        from maxtrade.chart_page import persist_chart_signals
+        now = datetime(2026, 10, 5, 18, 1, tzinfo=timezone.utc)
+        snapshot = {'selection': ('Futures', '1h', 'B-BTC_USDT'), 'fetched': now.isoformat(),
+                    'candles': [{'time': int(now.replace(hour=17, minute=0).timestamp() * 1000)}],
+                    'analyses': [SimpleNamespace(action='SHORT', entry=100, stop=110, target=80, reason='Downtrend')]}
+        with patch('maxtrade.history.ScanHistory') as history, \
+                patch('maxtrade.notifications.deliver_dashboard_notifications') as deliver:
+            persist_chart_signals(snapshot)
+            persist_chart_signals(dict(snapshot), snapshot)
+            persist_chart_signals(dict(snapshot, fetched=(now + timedelta(hours=1)).isoformat()))
+            persist_chart_signals(dict(snapshot, selection=('Spot', '1h', 'B-BTC_USDT')))
+        history.return_value.save.assert_called_once()
+        self.assertEqual(history.return_value.save.call_args.args[4][0]['Signal'], 'SHORT')
+        self.assertEqual(deliver.call_count, 2)
+
+    def test_futures_scan_saves_then_delivers_notifications(self):
+        import tempfile
+        from maxtrade.history import ScanHistory
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('maxtrade.history.ScanHistory', side_effect=lambda path=None: ScanHistory(Path(directory) / 'history.sqlite3')), \
+                patch('maxtrade.scanner.scan_futures', return_value=[]), \
+                patch('maxtrade.coindcx.CoinDCXClient'), \
+                patch('maxtrade.notifications.deliver_dashboard_notifications') as deliver:
+            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py'), default_timeout=20).run()
+            app.radio[0].set_value('Futures').run()
+            next(button for button in app.button if button.label == 'Scan markets now').click().run()
+            self.assertFalse(app.exception)
+            deliver.assert_called_once()
+            self.assertEqual(deliver.call_args.args[0].recent()[0]['product'], 'Futures')
+
     def test_notification_history_failure_does_not_abort_rendering(self):
         def render():
             import sqlite3
@@ -464,7 +497,7 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(app.dataframe[0].value["Target accuracy %"].tolist(), [0.0, 100.0])
         self.assertEqual(app.dataframe[1].value["Status"].tolist(), ["LOSS"])
-        app.selectbox(key="accuracy_date").select("2026-10-05").run()
+        app.selectbox(key="accuracy_date_Spot").select("2026-10-05").run()
         self.assertFalse(app.exception)
         self.assertEqual(app.dataframe[1].value["Status"].tolist(), ["WIN"])
         self.assertEqual(app.dataframe[1].value["Stop"].tolist(), [90])

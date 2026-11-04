@@ -35,7 +35,9 @@ class OptionsTests(unittest.TestCase):
             "greeks": {"delta": .5, "gamma": .001, "theta": -10, "vega": 30},
         }
         self.client.ticker.return_value = self.ticker
-        self.trend = patch("maxtrade.options.analyze_candles", return_value=SimpleNamespace(action="LONG", rsi=60))
+        self.client.underlying_candles.return_value = [{'time': self.now // 3600000 * 3600000 - 3600000}]
+        self.trend = patch("maxtrade.options.analyze_candles", return_value=SimpleNamespace(
+            action="LONG", rsi=60, entry=85000, stop=80000, target=95000))
         self.trend.start()
         self.addCleanup(self.trend.stop)
 
@@ -47,6 +49,10 @@ class OptionsTests(unittest.TestCase):
         self.assertEqual(row["Signal"], "WATCH CALL")
         self.assertEqual(row["Source"], "Deribit")
         self.assertEqual(row["Delta"], .5)
+        self.assertEqual(row['Pair'], 'BTC-TEST-C')
+        self.assertEqual(row['Underlying currency'], 'BTC')
+        self.assertEqual(row['Underlying stop'], 80000)
+        self.assertEqual(row['Signal candle time'], self.now // 3600000 * 3600000 - 3600000)
         self.assertIsNone(row["Entry"])
         self.assertIsNone(row["Stop"])
         self.assertIsNone(row["Target"])

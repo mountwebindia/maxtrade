@@ -604,6 +604,31 @@ def render_trade_status(product: str, pair: str, latest, stale: bool) -> None:
         st.warning(f"Paper: NO TRADE | Risk status unavailable: {error}")
 
 
+def persist_chart_signals(snapshot: dict, previous: dict | None = None) -> None:
+    from maxtrade.history import ScanHistory
+    from maxtrade.notifications import crypto_signal_alert, deliver_dashboard_notifications
+    product, interval, pair = snapshot['selection']
+    if product not in {'Futures', 'Options'}:
+        return
+    now = datetime.fromisoformat(snapshot['fetched'])
+    if product == 'Options':
+        rows = snapshot.get('contracts', [])
+    else:
+        latest = snapshot['analyses'][-1]
+        rows = [{'Market': pair, 'Pair': pair, 'Source': 'CoinDCX', 'Signal': latest.action,
+                 'Signal candle time': snapshot['candles'][-1]['time'], 'Entry': latest.entry,
+                 'Stop': latest.stop, 'Target': latest.target, 'Reason': latest.reason}]
+    rows = [row for row in rows if crypto_signal_alert(product, interval, row, now) is not None]
+    if not rows:
+        return
+    identity = (snapshot['selection'], sorted((row['Pair'], row['Signal candle time'], row['Signal']) for row in rows))
+    history = ScanHistory()
+    if previous is None or previous.get('saved_signals') != identity:
+        history.save(product, interval, len(rows), snapshot['fetched'], rows)
+    snapshot['saved_signals'] = identity
+    deliver_dashboard_notifications(history)
+
+
 def render_chart_snapshot(product: str, interval: str, pair: str, live: bool, workspace: bool = False) -> None:
     require_chart_login()
     selection = (product, interval, pair)
@@ -651,7 +676,7 @@ def render_chart_snapshot(product: str, interval: str, pair: str, live: bool, wo
                 st.session_state["chart_snapshot"] = {"selection": selection, "candles": candles, "analyses": analyses,
                                                      "display_candles": display_candles,
                                                      "fetched": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-                if product == "Options" and not workspace and interval in ('1h', '4h'):
+                if product == "Options" and interval in ('1h', '4h'):
                     try:
                         age = (datetime.now(timezone.utc) - datetime.fromisoformat(previous["contracts_fetched"])).total_seconds() if previous and previous.get("contracts_fetched") else 60
                         if not refresh and previous and previous["selection"] == selection and age < 60:
@@ -663,6 +688,10 @@ def render_chart_snapshot(product: str, interval: str, pair: str, live: bool, wo
                         st.session_state["chart_snapshot"].update(contracts=contracts, contracts_fetched=fetched)
                     except (requests.RequestException, KeyError, TypeError, ValueError) as error:
                         st.session_state["chart_snapshot"]["contract_error"] = str(error)
+                try:
+                    persist_chart_signals(st.session_state['chart_snapshot'], previous)
+                except (OSError, sqlite3.Error, ValueError):
+                    st.warning('Chart loaded, but crypto signal history/alerts could not be saved.')
         except (requests.RequestException, KeyError, TypeError, ValueError) as error:
             refresh_failed = True
             if previous and previous['selection'] == selection:

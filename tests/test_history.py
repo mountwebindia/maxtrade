@@ -7,6 +7,170 @@ from maxtrade.accuracy import evaluate_prediction, daily_accuracy, update_outcom
 
 
 class HistoryTests(unittest.TestCase):
+    def test_futures_alert_explains_entry_exit_and_stop_for_both_sides(self):
+        from datetime import datetime, timezone
+        from maxtrade.notifications import crypto_signal_alert
+        now = datetime(2026, 10, 5, 18, 1, tzinfo=timezone.utc)
+        row = {'Pair': 'B-BTC_USDT', 'Entry': 100,
+               'Signal candle time': int(now.replace(hour=17, minute=0).timestamp() * 1000)}
+        for direction, stop, target, entry_text, exit_text in [
+                ('LONG', 90, 120, 'Kharido (LONG entry)', 'bech kar close karo'),
+                ('SHORT', 110, 80, 'Pehle becho (SHORT entry)', 'buy karke close karo')]:
+            with self.subTest(direction=direction):
+                alert = crypto_signal_alert('Futures', '1h', dict(row, Signal=direction, Stop=stop, Target=target), now)
+                self.assertIsNotNone(alert)
+                message = alert['message']
+                self.assertIn(f'{entry_text}: 100', message)
+                self.assertIn(f'Profit book: {target} par {exit_text}', message)
+                self.assertIn(f'Stop-loss / SL: {stop} par {exit_text}', message)
+                self.assertIn('reference prices', message)
+                self.assertIn('Valid until:', message)
+
+    def test_options_accuracy_view_does_not_show_net_profit_or_shadow_metrics(self):
+        from streamlit.testing.v1 import AppTest
+        app = AppTest.from_string('''
+from types import SimpleNamespace
+from maxtrade.accuracy import render_daily_accuracy
+records = [dict(scan_id=1, created_at='2026-10-05T18:01:00+00:00', product='Options',
+                pair='BTC-TEST-C', action='WATCH CALL', status='WIN', start_ms=1791226800000,
+                stop=90, target=120, result_json=None, underlying_currency='BTC')]
+render_daily_accuracy(SimpleNamespace(predictions=lambda: records))
+''').run(timeout=15)
+        app.radio(key='accuracy_product').set_value('Options').run(timeout=15)
+        self.assertFalse(app.exception)
+        self.assertEqual(app.dataframe[0].value.iloc[0]['Underlying target accuracy %'], 100)
+        self.assertFalse(any('net' in column.lower() for column in app.dataframe[0].value.columns))
+        self.assertEqual(app.dataframe[1].value.iloc[0]['Underlying stop USD'], 90)
+        self.assertEqual(len(app.dataframe), 2)
+        self.assertTrue(any('not option premium profit' in caption.value for caption in app.caption))
+
+    def test_daily_notification_keeps_crypto_categories_separate(self):
+        from datetime import datetime, timezone
+        from unittest.mock import Mock
+        from maxtrade.notifications import save_daily_summary
+        history, ledger = Mock(), Mock()
+        history.predictions.return_value = [
+            dict(product=product, status=status, created_at='2026-10-05T18:00:00+00:00')
+            for product, status in [('Spot', 'WIN'), ('Futures', 'LOSS'), ('Options', 'EXPIRED')]]
+        ledger.performance.return_value = {'daily': []}
+        save_daily_summary(history, ledger, datetime(2026, 10, 6, tzinfo=timezone.utc))
+        message = history.save_alert.call_args.args[3]
+        self.assertIn('Spot | Technical target accuracy: 100.00%', message)
+        self.assertIn('Futures | Technical target accuracy: 0.00%', message)
+        self.assertIn('Options (underlying only, not premium P&L) | Technical target accuracy: 0.00%', message)
+
+    def test_invalid_derivative_evidence_never_queues_an_alert(self):
+        from datetime import datetime, timezone
+        from maxtrade.notifications import crypto_signal_alert
+        now = datetime(2026, 10, 5, 18, 1, tzinfo=timezone.utc)
+        row = {'Pair': 'B-BTC_USDT', 'Signal': 'SHORT', 'Entry': 100, 'Stop': 110,
+               'Target': 80, 'Signal candle time': int(now.replace(hour=17, minute=0).timestamp() * 1000)}
+        self.assertIsNotNone(crypto_signal_alert('Futures', '1h', row, now))
+        for change in [{'Signal': 'NO TRADE'}, {'Stop': 90}, {'Target': float('nan')},
+                       {'Entry': None}, {'Signal candle time': int(now.timestamp() * 1000)},
+                       {'Signal candle time': row['Signal candle time'] + 1}]:
+            with self.subTest(change=change):
+                self.assertIsNone(crypto_signal_alert('Futures', '1h', dict(row, **change), now))
+        self.assertIsNone(crypto_signal_alert('Futures', '1h', row, now.replace(tzinfo=None)))
+        self.assertIsNone(crypto_signal_alert('Indian Futures', '1h', row, now))
+
+    def test_options_outcomes_use_deribit_direction_without_premium_returns(self):
+        from unittest.mock import Mock, patch
+        from maxtrade.accuracy import update_outcomes
+        start = 3600000
+        for action, stop, target, opening, high, low in [
+                ('WATCH CALL', 90, 120, 100, 125, 95), ('WATCH PUT', 120, 90, 100, 105, 85)]:
+            with self.subTest(action=action):
+                history, coindcx = Mock(), Mock()
+                record = dict(fingerprint='test', product='Options', pair='BTC-TEST',
+                              underlying_currency='BTC', accuracy_basis='options-underlying-v1',
+                              status='PENDING', action=action, start_ms=start, stop=stop, target=target)
+                history.predictions.return_value = [record]
+                with patch('maxtrade.options.DeribitClient') as deribit:
+                    deribit.return_value.underlying_candles.return_value = [
+                        dict(time=start, open=opening, high=high, low=low, close=100)]
+                    self.assertEqual(update_outcomes(history, coindcx, start + 3600000), [])
+                deribit.return_value.underlying_candles.assert_called_once_with('BTC', '1h', count=480)
+                deribit.return_value.session.close.assert_called_once()
+                coindcx.futures_candles.assert_not_called()
+                coindcx.spot_candles.assert_not_called()
+                outcome = history.save_outcome.call_args.args[1]
+                self.assertEqual(outcome['status'], 'WIN')
+                self.assertEqual(outcome['accuracy_basis'], 'options-underlying-v1')
+                self.assertNotIn('net_return_pct', outcome)
+                self.assertNotIn('cost_model', outcome)
+
+    def test_derivative_alerts_are_fresh_deduplicated_and_crypto_only(self):
+        from datetime import datetime, timezone, timedelta
+        from unittest.mock import patch
+        from maxtrade.notifications import deliver_notifications
+        from maxtrade.settings import TelegramConfig
+        now = datetime(2026, 10, 5, 18, 1, tzinfo=timezone.utc)
+        row = {'Pair': 'B-BTC_USDT', 'Signal': 'LONG', 'Entry': 100, 'Stop': 90,
+               'Target': 120, 'Signal candle time': int(now.replace(hour=17, minute=0).timestamp() * 1000)}
+        history = ScanHistory(self.path)
+        for product in ['Futures', 'Futures', 'Indian Futures', 'Spot']:
+            history.save(product, '1h', 1, now.isoformat(), [row])
+        history.save('Futures', '1h', 1, (now + timedelta(hours=1)).isoformat(), [row])
+        history.save('Futures', '1h', 1, now.isoformat(), [dict(row, Signal='NO TRADE')])
+        self.assertEqual(len(history.recent_alerts()), 1)
+        configuration = TelegramConfig('fake-token', 'fake-chat')
+        with patch('maxtrade.notifications.send_message') as send:
+            deliver_notifications(history, configuration, now)
+            deliver_notifications(ScanHistory(self.path), configuration, now)
+        self.assertEqual(send.call_count, 1)
+        self.assertIn('LONG | Crypto Futures | 1h', send.call_args.args[1])
+        self.assertIn('SL: 90', send.call_args.args[1])
+        self.assertNotIn('Sirf PAPER simulation', send.call_args.args[1])
+
+    def test_option_contract_alerts_share_one_underlying_accuracy_sample(self):
+        from datetime import datetime, timezone, timedelta
+        now = datetime(2026, 10, 5, 18, 1, tzinfo=timezone.utc)
+        row = {'Pair': 'BTC-TEST-C', 'Market': 'BTC-TEST-C', 'Source': 'Deribit',
+               'Signal': 'WATCH CALL', 'Type': 'CALL', 'Underlying currency': 'BTC',
+               'Underlying trend': 'LONG', 'Underlying entry': 100, 'Underlying stop': 90,
+               'Underlying target': 120, 'Bid': .02, 'Ask': .021, 'Strike USD': 100,
+               'Quote UTC': now.isoformat(), 'Expiry UTC': (now + timedelta(days=14)).isoformat(),
+               'Signal candle time': int(now.replace(hour=17, minute=0).timestamp() * 1000)}
+        history = ScanHistory(self.path)
+        history.save('Options', '1h', 2, now.isoformat(), [row, dict(row, Pair='BTC-OTHER-C', Market='BTC-OTHER-C')])
+        history.save('Options', '1h', 1, now.isoformat(), [row])
+        history.save('Options', '1h', 1, now.isoformat(), [dict(row, Pair='BTC-STALE-C', Market='BTC-STALE-C',
+                     **{'Quote UTC': (now - timedelta(minutes=6)).isoformat()})])
+        self.assertEqual(len(history.recent_alerts()), 2)
+        self.assertIn('not CALL/PUT buy approval', history.recent_alerts()[0]['message'])
+        self.assertIn('Underlying levels option ke kharidne/bechne ke prices nahi hain', history.recent_alerts()[0]['message'])
+        self.assertNotIn('Kharido (LONG entry)', history.recent_alerts()[0]['message'])
+        predictions = history.predictions()
+        self.assertEqual(len(predictions), 1)
+        self.assertEqual(predictions[0]['action'], 'WATCH CALL')
+        self.assertEqual(predictions[0]['underlying_currency'], 'BTC')
+        self.assertEqual(predictions[0]['accuracy_basis'], 'options-underlying-v1')
+        self.assertEqual(history.claim_notifications('test', now + timedelta(minutes=5)), [])
+
+    def test_accuracy_view_separates_crypto_categories(self):
+        from streamlit.testing.v1 import AppTest
+        app = AppTest.from_string('''
+from types import SimpleNamespace
+from maxtrade.accuracy import render_daily_accuracy
+base = dict(scan_id=1, created_at='2026-10-05T18:01:00+00:00', pair='BTC',
+            action='LONG', start_ms=1791226800000, stop=90, target=120,
+            result_json=None, quality=None, interval='1h')
+records = [dict(base, product='Spot', status='WIN'),
+           dict(base, product='Futures', status='LOSS')]
+render_daily_accuracy(SimpleNamespace(predictions=lambda: records))
+''').run(timeout=15)
+        self.assertFalse(app.exception)
+        self.assertEqual(app.dataframe[0].value.iloc[0]['Target accuracy %'], 100)
+        app.radio(key='accuracy_product').set_value('Futures').run(timeout=15)
+        self.assertFalse(app.exception)
+        self.assertEqual(app.dataframe[0].value.iloc[0]['Target accuracy %'], 0)
+        self.assertEqual(set(app.dataframe[1].value['Product']), {'Futures'})
+        app.radio(key='accuracy_product').set_value('Options').run(timeout=15)
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.dataframe), 0)
+        self.assertIn('Options: no trackable predictions', app.info[0].value)
+
     def test_confidence_requires_prior_available_nonoverlapping_comparable_outcomes(self):
         import json
         from maxtrade.quality import prior_confidence, forward_validation, QUALITY_VERSION, HORIZON_MS

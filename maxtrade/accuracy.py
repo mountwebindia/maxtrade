@@ -74,7 +74,7 @@ def daily_accuracy(records: list[dict]) -> list[dict]:
         row[column] += 1
         result = json.loads(record.get('result_json') or '{}')
         net = result.get('net_return_pct')
-        if record['status'] in {'WIN', 'LOSS', 'EXPIRED'} and result.get('cost_model') == 'fixed-notional-v1' and isinstance(net, (int, float)) and not isinstance(net, bool) and isfinite(net):
+        if record.get('product') != 'Options' and record['status'] in {'WIN', 'LOSS', 'EXPIRED'} and result.get('cost_model') == 'fixed-notional-v1' and isinstance(net, (int, float)) and not isinstance(net, bool) and isfinite(net):
             row['Net samples'] += 1
             row['Net wins'] += int(net > 0)
             row['_net_total'] += net
@@ -92,25 +92,48 @@ def daily_accuracy(records: list[dict]) -> list[dict]:
 def update_outcomes(history, client, now_ms: int) -> list[str]:
     cache = {}
     errors = []
-    for record in history.predictions():
-        if record["status"] not in {"PENDING", "DATA GAP"}:
-            continue
-        key = (record["product"], record["pair"])
-        try:
-            if key not in cache:
-                fetch = client.spot_candles if record["product"] == "Spot" else client.futures_candles
-                cache[key] = fetch(record["pair"], "1h", count=480)
-            outcome = evaluate_prediction(record, cache[key], now_ms)
-            outcome['evaluated_at_ms'] = now_ms
-            history.save_outcome(record["fingerprint"], outcome)
-        except (requests.RequestException, ValueError, KeyError, TypeError) as error:
-            errors.append(f"{record['pair']}: outcome unavailable ({error})")
+    options_client = None
+    try:
+        for record in history.predictions():
+            if record["status"] not in {"PENDING", "DATA GAP"}:
+                continue
+            try:
+                options = record['product'] == 'Options'
+                pair = record['underlying_currency'] if options else record['pair']
+                key = (record['product'], pair)
+                if options:
+                    if (record.get('accuracy_basis') != 'options-underlying-v1' or pair not in {'BTC', 'ETH'}
+                            or record['action'] not in {'WATCH CALL', 'WATCH PUT'}):
+                        raise ValueError('Missing options underlying provenance')
+                    if options_client is None:
+                        from maxtrade.options import DeribitClient
+                        options_client = DeribitClient()
+                    fetch = options_client.underlying_candles
+                elif record['product'] in {'Spot', 'Futures'}:
+                    fetch = client.spot_candles if record['product'] == 'Spot' else client.futures_candles
+                else:
+                    continue
+                if key not in cache:
+                    cache[key] = fetch(pair, '1h', count=480)
+                prediction = dict(record, action='LONG' if record['action'] == 'WATCH CALL' else 'SHORT') if options else record
+                outcome = evaluate_prediction(prediction, cache[key], now_ms)
+                if options:
+                    outcome = {field: value for field, value in outcome.items()
+                               if field in {'status', 'entry', 'exit', 'exit_bar_utc'}}
+                    outcome['accuracy_basis'] = 'options-underlying-v1'
+                outcome['evaluated_at_ms'] = now_ms
+                history.save_outcome(record["fingerprint"], outcome)
+            except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+                errors.append(f"{record['pair']}: outcome unavailable ({error})")
+    finally:
+        if options_client is not None:
+            options_client.session.close()
     return errors
 
 
 def render_daily_accuracy(history) -> None:
     st.markdown("#### Daily accuracy")
-    st.caption("Forward scans and aligned autonomous technical signals · UTC signal date · next timeframe boundary entry · 24-hour target-before-stop · same-bar ties count as losses. Expired predictions count as misses; pending, gaps and invalid entries are unscored. Repeated signals on the same candle count once. Options and NO TRADE are not scored; technical accuracy is separate from paper approval and net win rate.")
+    st.caption("Forward 1h/4h scans and aligned autonomous technical signals · UTC signal date · next timeframe boundary entry · 24-hour target-before-stop · same-bar ties count as losses. Expired predictions count as misses; pending, gaps and invalid entries are unscored. Repeated signals on the same candle count once. NO TRADE is not scored; technical accuracy is separate from paper approval and net win rate.")
     if st.button("Update outcomes", icon=":material/sync:", key="accuracy_update"):
         client = CoinDCXClient()
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -119,22 +142,33 @@ def render_daily_accuracy(history) -> None:
                 st.warning(error)
         finally:
             client.session.close()
-    records = history.predictions()
+    product = st.radio('Crypto market', ['Spot', 'Futures', 'Options'], horizontal=True,
+                       key='accuracy_product')
+    if product == 'Options':
+        st.caption('Options: underlying-direction accuracy only, not option premium profit or buy approval. Deribit perpetual target/stop in USD; WATCH CALL = LONG, WATCH PUT = SHORT. One sample per currency/timeframe/candle/direction, even when several contracts qualify.')
+    records = [record for record in history.predictions() if record['product'] == product]
     if not records:
-        st.info("No trackable predictions yet. New LONG/SHORT scans will appear here; older scans without candle provenance cannot be scored.")
+        st.info(f"{product}: no trackable predictions yet. Older scans without outcome provenance cannot be scored.")
         return
     summaries = daily_accuracy(records)
+    if product == 'Options':
+        summaries = [{('Underlying target accuracy %' if field == 'Target accuracy %' else field): value
+                      for field, value in summary.items() if not field.startswith(('Net ', 'Mean net '))}
+                     for summary in summaries]
     st.dataframe(summaries, hide_index=True, width="stretch")
     st.download_button("Download daily accuracy CSV", pd.DataFrame(summaries).to_csv(index=False).encode(),
-                       file_name="maxtrade-daily-accuracy.csv", mime="text/csv", icon=":material/download:")
-    selected_date = st.selectbox("Analysis date (UTC)", [row["Date UTC"] for row in summaries], key="accuracy_date")
+                       file_name=f"maxtrade-{product.lower()}-daily-accuracy.csv", mime="text/csv", icon=":material/download:")
+    selected_date = st.selectbox("Analysis date (UTC)", [row["Date UTC"] for row in summaries], key=f"accuracy_date_{product}")
     details = [{"Scan": record["scan_id"], "Analyzed UTC": record["created_at"], "Product": record["product"],
                 "Pair": record["pair"], "Signal": record["action"], "Status": record["status"],
                 "Entry scheduled UTC": datetime.fromtimestamp(record["start_ms"] / 1000, timezone.utc).isoformat(),
-                "Stop": record["stop"], "Target": record["target"],
+                ("Underlying stop USD" if product == 'Options' else "Stop"): record["stop"],
+                ("Underlying target USD" if product == 'Options' else "Target"): record["target"],
                 **(json.loads(record["result_json"]) if record["result_json"] else {})}
                for record in records if record["created_at"][:10] == selected_date]
     st.dataframe(details, hide_index=True, width="stretch")
+    if product == 'Options':
+        return
     from maxtrade.quality import forward_validation, prior_confidence
     st.markdown('#### Shadow quality evaluation')
     folds = forward_validation(records)

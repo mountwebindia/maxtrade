@@ -60,6 +60,25 @@ class ScanHistory:
                 (product, interval, requested_limit, scanned_at, payload),
             )
             scan_id = int(cursor.lastrowid)
+            if product in {'Futures', 'Options'}:
+                from maxtrade.notifications import crypto_signal_alert
+                try:
+                    timestamp = datetime.fromisoformat(scanned_at)
+                except (TypeError, ValueError):
+                    timestamp = None
+                for result in results if timestamp is not None else []:
+                    alert = crypto_signal_alert(product, interval, result, timestamp)
+                    if alert is None:
+                        continue
+                    connection.execute('INSERT OR IGNORE INTO research_alerts (fingerprint,created_at,symbol,message,expires_at) VALUES (?,?,?,?,?)',
+                                       tuple(alert[field] for field in ('fingerprint', 'created_at', 'symbol', 'message', 'expires_at')))
+                    if product == 'Options':
+                        duration = {'1h': 3600000, '4h': 14400000}[interval]
+                        start_ms = (int(timestamp.timestamp() * 1000) // duration + 1) * duration
+                        fingerprint = 'options-underlying-v1:' + hashlib.sha256(json.dumps([
+                            alert['currency'], interval, alert['candle_ms'], alert['direction']]).encode()).hexdigest()
+                        connection.execute('INSERT OR IGNORE INTO predictions (fingerprint,scan_id,created_at,product,pair,action,start_ms,stop,target) VALUES (?,?,?,?,?,?,?,?,?)',
+                                           (fingerprint, scan_id, alert['created_at'], product, result['Pair'], result['Signal'], start_ms, alert['stop'], alert['target']))
             if product in {"Spot", "Futures"} and interval in {"1h", "4h"}:
                 duration = {"1h": 3600000, "4h": 14400000}[interval]
                 for result in results:
@@ -155,6 +174,9 @@ class ScanHistory:
             evidence = next((result for result in results if result.get('Pair') == record['pair']
                              and result.get('Signal') == record['action']), {})
             record['quality'] = evidence.get('Quality')
+            if record['product'] == 'Options':
+                record['underlying_currency'] = evidence.get('Underlying currency')
+                record['accuracy_basis'] = 'options-underlying-v1'
             records.append(record)
         return records
 

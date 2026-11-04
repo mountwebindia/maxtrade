@@ -331,8 +331,12 @@ with signals_tab:
             st.session_state['scan_market'] = selected_market
             st.session_state["scan_time"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             try:
-                scan_id = ScanHistory().save(product, interval, limit, st.session_state["scan_time"], results)
+                history = ScanHistory()
+                scan_id = history.save(product, interval, limit, st.session_state["scan_time"], results)
                 st.caption(f"Snapshot #{scan_id} saved")
+                if product in {'Futures', 'Options'}:
+                    from maxtrade.notifications import deliver_dashboard_notifications
+                    deliver_dashboard_notifications(history)
             except (OSError, sqlite3.Error, ValueError) as error:
                 st.warning(f"Scan completed, but history could not be saved: {error}")
         except Exception as error:

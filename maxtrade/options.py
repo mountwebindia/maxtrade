@@ -372,12 +372,16 @@ def scan_options(client: DeribitClient, currency: str, interval: str, limit: int
     selected = sorted(summaries, key=lambda name: finite_number(summaries[name].get("volume_usd", 0)), reverse=True)[:limit]
     if not selected:
         raise ValueError("No open 7-45 day options contracts matched the Deribit feed")
-    trend = analyze_candles(client.underlying_candles(currency, interval), allow_short=True)
+    candles = client.underlying_candles(currency, interval)
+    trend = analyze_candles(candles, allow_short=True)
     results = []
     for name in selected:
         instrument = instruments[name]
         row = {
-            "Market": name, "Source": "Deribit", "Premium currency": currency,
+            "Market": name, "Pair": name, "Source": "Deribit", "Premium currency": currency,
+            "Signal candle time": int(candles[-1]['time']), "Underlying currency": currency,
+            "Underlying entry": trend.entry, "Underlying stop": trend.stop,
+            "Underlying target": trend.target,
             "Type": instrument["option_type"].upper(), "Strike USD": finite_number(instrument["strike"]),
             "Expiry UTC": datetime.fromtimestamp(instrument["expiration_timestamp"] / 1000, timezone.utc).isoformat(),
             "Days to expiry": round((instrument["expiration_timestamp"] - now_ms) / 86400000, 2),
