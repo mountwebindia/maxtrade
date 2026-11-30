@@ -413,3 +413,9 @@ and `TELEGRAM_CHAT_ID` in the worker's private environment, then opt in with
 `--telegram-research`. The opt-in sends only fresh, deduplicated research
 setups with entry, stop and target levels; it excludes paper lifecycle alerts,
 does not dispatch unverified model forecasts, and does not turn on any trades.
+
+In **Settings → Connections → Live market data**, **Check live feeds** requests
+fresh public samples from the same host as the app. It does not use Groq or
+Telegram, send alerts, or submit orders. Provider denials and expired data
+stay unavailable; other healthy feeds remain visible. Check Telegram separately
+with the labeled test after confirming the configured private recipient.

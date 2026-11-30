@@ -661,7 +661,6 @@ def render_chart_snapshot(product: str, interval: str, pair: str, live: bool, wo
     previous = st.session_state.get("chart_snapshot")
     option_settings = render_option_selection(pair, 'chart') if product == 'Options' and interval in ('1h', '4h') else None
     chain_refresh = bool(st.session_state.get('chart_chain_load')) if option_settings else False
-    refresh_failed = False
     if (refresh or live or chain_refresh or not previous or previous["selection"] != selection
             or previous.get('option_settings') != option_settings):
         client = DeribitClient() if product == "Options" else CoinDCXClient()
@@ -701,8 +700,8 @@ def render_chart_snapshot(product: str, interval: str, pair: str, live: bool, wo
                 except (OSError, sqlite3.Error, ValueError):
                     st.warning('Chart loaded, but crypto signal history/alerts could not be saved.')
         except (requests.RequestException, KeyError, TypeError, ValueError) as error:
-            refresh_failed = True
             if previous and previous['selection'] == selection:
+                st.session_state["chart_snapshot"] = {**previous, 'refresh_failed': True}
                 st.warning(f"Refresh unavailable; showing saved snapshot from {previous['fetched']}: {error}")
             else:
                 st.error(f"Chart unavailable; no signal generated: {error}")
@@ -712,6 +711,7 @@ def render_chart_snapshot(product: str, interval: str, pair: str, live: bool, wo
     if not snapshot or snapshot["selection"] != selection:
         st.info("No matching chart snapshot.")
         return
+    refresh_failed = bool(snapshot.get('refresh_failed'))
     candles, analyses = snapshot["candles"], snapshot["analyses"]
     latest = analyses[-1]
     close_time = datetime.fromtimestamp((int(candles[-1]["time"]) + INTERVAL_MS[interval]) / 1000, timezone.utc)
@@ -752,7 +752,7 @@ def render_chart_snapshot(product: str, interval: str, pair: str, live: bool, wo
     figure = candle_figure(display_candles, analyses, interval, options=product == "Options",
                            chart_type=style, indicators=indicators, theme=theme,
                            logarithmic=logarithmic, visible_bars=visible,
-                           signals=records if st.session_state.get('chart_signals', True) and not stale else None,
+                           signals=records if st.session_state.get('chart_signals', True) and not (stale or refresh_failed) else None,
                            paper_positions=paper_positions,
                            price_zoom=st.session_state['chart_price_zoom'],
                            price_offset=st.session_state['chart_price_offset'])
@@ -810,7 +810,7 @@ def render_chart_snapshot(product: str, interval: str, pair: str, live: bool, wo
         render_option_chain(pair, 'chart', option_settings)
         st.subheader('Contract premium plans')
         st.caption('Ranked 24h scenarios among scanned liquid contracts; BTC/ETH premium, not underlying USD. WATCH has no premium plan. No guaranteed return or automated order.')
-        if refresh_failed or snapshot.get('option_settings') != option_settings:
+        if stale or refresh_failed or snapshot.get('option_settings') != option_settings:
             st.warning('Matching fresh contract plans unavailable; saved plans hidden.')
         elif snapshot.get('contract_error'):
             st.warning(f"Contract quotes unavailable: {snapshot['contract_error']}")

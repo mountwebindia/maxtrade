@@ -33,7 +33,9 @@ class CandleTests(unittest.TestCase):
                 client = CoinDCXClient()
                 with patch.object(client, '_get', return_value=[]) as request:
                     client.futures_candles('B-BTC_USDT', interval)
-                    self.assertEqual(request.call_args.args[1]['resolution'], '1D' if interval == '1d' else str(duration // 60_000))
+                    supported = {'15m': '5', '30m': '5', '4h': '60', '1d': '1D'}
+                    self.assertEqual(request.call_args.args[1]['resolution'],
+                                     supported.get(interval, str(duration // 60_000)))
                 client.session.close()
 
     def test_minute_aggregation_never_fills_missing_source_bars(self):

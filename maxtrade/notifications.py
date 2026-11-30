@@ -251,11 +251,19 @@ def render_telegram_settings() -> None:
     except ValueError as error:
         st.warning(str(error))
         configuration = None
-    st.info('Configured · delivery unverified' if configuration else 'Not configured')
+    test_at = st.session_state.get('telegram_session_test_at')
+    if configuration is None:
+        st.info('Not configured')
+    elif test_at:
+        st.info(f'Telegram accepted a test in this session at {test_at}. Confirm it reached your intended private chat.')
+    else:
+        st.info('Configured · delivery unverified')
     if st.button('Test Telegram delivery', icon=':material/send:', disabled=configuration is None, key='telegram_test'):
+        st.session_state.pop('telegram_session_test_at', None)
         try:
-            send_message(configuration, 'MaxTrade PAPER alerts connect ho gaye. Koi real order nahi bheja gaya.')
-            st.success('Telegram test delivered.')
+            send_message(configuration, 'MaxTrade | TEST ONLY. No signal and no real order.')
+            st.session_state['telegram_session_test_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            st.success('Telegram accepted the test. Confirm the message in your intended private chat.')
         except ValueError as error:
             st.warning(str(error))
     try:

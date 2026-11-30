@@ -477,6 +477,9 @@ with api_tab:
 
     render_paper_account()
     st.markdown("#### Connections")
+    with st.expander("Live market data", icon=":material/monitoring:"):
+        from maxtrade.feed_status import render_feed_status
+        render_feed_status()
     with st.expander("AI research", icon=":material/psychology:"):
         render_azure_settings()
     with st.expander("Telegram alerts", icon=":material/notifications:"):

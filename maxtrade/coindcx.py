@@ -132,7 +132,7 @@ class CoinDCXClient:
 
     def futures_candles(self, pair: str, interval: str, count: int = 120,
                         include_open: bool = False) -> list[dict[str, Any]]:
-        if interval in ('2m', '3m', '45m', '120m', '180m'):
+        if interval not in {'1m', '5m', '1h', '1d'}:
             return self.custom_candles(pair, interval, count, include_open, futures=True)
         end_time = int(time.time())
         interval_minutes = INTERVAL_MS[interval] // 60_000
@@ -152,8 +152,8 @@ class CoinDCXClient:
     def custom_candles(self, pair: str, interval: str, count: int, include_open: bool,
                        futures: bool = False) -> list[dict[str, Any]]:
         duration = INTERVAL_MS[interval]
-        source = next(value for value in ('1h', '15m', '5m', '1m')
-                      if duration % INTERVAL_MS[value] == 0)
+        supported_sources = ('1h', '5m', '1m') if futures else ('1h', '15m', '5m', '1m')
+        source = next(value for value in supported_sources if duration % INTERVAL_MS[value] == 0)
         now_ms = int(time.time() * 1000)
         ratio = duration // INTERVAL_MS[source]
         method = self.futures_candles if futures else self.spot_candles

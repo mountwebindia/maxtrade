@@ -588,6 +588,12 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(client.return_value.spot_candles.call_count, calls + 1)
             AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20).run()
             self.assertEqual(client.return_value.spot_candles.call_count, calls + 1)
+            client.return_value.spot_candles.side_effect = ValueError('provider unavailable')
+            next(button for button in app.button if button.key == "chart_refresh").click().run()
+            app.run()
+            self.assertTrue(app.session_state['chart_snapshot']['refresh_failed'])
+            self.assertTrue(any('REFRESH FAILED' in item.value for item in app.caption))
+            self.assertFalse(app.exception)
 
     def test_chart_trade_status_blocks_stale_and_wrong_market_assessments(self):
         def render():
