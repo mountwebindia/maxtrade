@@ -169,9 +169,12 @@ def send_message(configuration: TelegramConfig, message: str) -> None:
         raise ValueError('Telegram delivery failed; check configuration, bot access and network.') from None
 
 
-def deliver_notifications(history, configuration: TelegramConfig, now: datetime) -> int:
+def deliver_notifications(history, configuration: TelegramConfig, now: datetime, *,
+                          research_setups_only: bool = False) -> int:
     failures = 0
-    for alert in history.claim_notifications(configuration.chat_id, now):
+    alerts = (history.claim_notifications(configuration.chat_id, now, research_setups_only=True)
+              if research_setups_only else history.claim_notifications(configuration.chat_id, now))
+    for alert in alerts:
         if alert['fingerprint'].startswith('setup-v1:'):
             try:
                 identity = json.loads(alert['fingerprint'][len('setup-v1:'):])

@@ -406,3 +406,10 @@ dashboard. This research-only command does not call the trading worker or
 submit orders. Streamlit Community Cloud does not start this command and
 local data can be lost on restart/redeploy; a session-only Groq key cannot
 be used by a background worker.
+
+To send BTC/ETH spot setup alerts from this research-only worker, verify
+the private chat with a labeled Telegram test first, set `TELEGRAM_BOT_TOKEN`
+and `TELEGRAM_CHAT_ID` in the worker's private environment, then opt in with
+`--telegram-research`. The opt-in sends only fresh, deduplicated research
+setups with entry, stop and target levels; it excludes paper lifecycle alerts,
+does not dispatch unverified model forecasts, and does not turn on any trades.

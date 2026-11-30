@@ -180,7 +180,8 @@ class ScanHistory:
             records.append(record)
         return records
 
-    def claim_notifications(self, destination: str, now: datetime, limit: int = 20) -> list[dict[str, Any]]:
+    def claim_notifications(self, destination: str, now: datetime, limit: int = 20, *,
+                            research_setups_only: bool = False) -> list[dict[str, Any]]:
         from datetime import timedelta
         current = now.astimezone(timezone.utc).isoformat()
         cutoff = (now - timedelta(hours=24)).astimezone(timezone.utc).isoformat()
@@ -192,7 +193,8 @@ class ScanHistory:
                 WHERE a.created_at>=? AND d.sent_at IS NULL
                 AND (a.expires_at IS NULL OR a.expires_at>?)
                 AND (d.attempted_at IS NULL OR d.attempted_at<=?)
-                ORDER BY a.id LIMIT ?''', (destination, cutoff, current, retry, limit)).fetchall()
+                AND (?=0 OR a.fingerprint LIKE 'setup-v1:%')
+                ORDER BY a.id LIMIT ?''', (destination, cutoff, current, retry, research_setups_only, limit)).fetchall()
             for row in rows:
                 connection.execute('''INSERT INTO telegram_deliveries (alert_id,destination,attempts,attempted_at)
                     VALUES (?,?,1,?) ON CONFLICT(alert_id,destination) DO UPDATE
