@@ -415,7 +415,9 @@ class MarketChartTests(unittest.TestCase):
 
     def test_options_are_underlying_only_and_stale_levels_unavailable(self):
         signal = TradeSignal('SHORT', 100, 105, 90, 45, 99, 101, 'Bearish fixture')
-        with patch('maxtrade.stock_page.fetch_market_history', return_value=self.dataset()), patch('maxtrade.stock_page.market_analyses', return_value=[signal] * 31):
+        with (patch('maxtrade.stock_page.fetch_market_history', return_value=self.dataset()),
+              patch('maxtrade.stock_page.market_analyses', return_value=[signal] * 31),
+              patch('maxtrade.stock_data.MarketDataset.stale', return_value=False)):
             app = self.app().run()
             app.radio(key='market_signal_view').set_value('CALL BUY / PUT BUY').run()
             self.assertIn('PUT BUY', [metric.value for metric in app.metric])

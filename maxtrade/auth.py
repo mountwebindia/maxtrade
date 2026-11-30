@@ -94,13 +94,16 @@ def require_login() -> None:
     fingerprint = hashlib.sha256(repr(config).encode()).hexdigest()
     now = time.time()
     cookies = CookieController(key='maxtrade_browser_cookies')
-    token = st.context.cookies.get(LOGIN_COOKIE) or cookies.get(LOGIN_COOKIE)
+    browser_cookies = cookies.getAll()
+    cookie_ready = isinstance(browser_cookies, dict)
+    browser_token = browser_cookies.get(LOGIN_COOKIE) if cookie_ready else None
+    token = st.context.cookies.get(LOGIN_COOKIE) or browser_token
     if st.session_state.get('login_cookie_logout'):
-        if cookies.get(LOGIN_COOKIE):
+        if browser_token:
             cookies.remove(LOGIN_COOKIE)
         token = None
     pending = st.session_state.get('login_cookie_pending')
-    if pending:
+    if pending and cookie_ready:
         cookies.set(LOGIN_COOKIE, pending, expires=datetime.fromtimestamp(
             st.session_state['authenticated_session']['expires_at'], timezone.utc),
             secure=not st.context.url.startswith('http://localhost') and not st.context.url.startswith('http://127.0.0.1'),
