@@ -88,25 +88,8 @@ def render_azure_settings() -> None:
         st.warning(str(error))
         config = None
     st.info('Azure OpenAI configured · connection unverified' if config else 'Azure OpenAI not configured')
-    from maxtrade.groq_ai import groq_config, review_groq
-    st.markdown('#### Groq evidence review')
-    try:
-        groq = groq_config(secrets)
-    except ValueError as error:
-        st.warning(str(error))
-        groq = None
-    st.caption('Reviews public market evidence only. It cannot approve or submit any trade.')
-    if groq is not None:
-        st.info(f'Groq configured: {groq.model} · connection unverified')
-        if st.button('Test Groq connection', key='groq_test'):
-            try:
-                with st.spinner('Checking Groq model...'):
-                    review_groq(groq, {'product': 'CONNECTION TEST', 'symbol': 'NONE', 'evidence': []})
-                st.success('Groq structured response verified. No trade was submitted.')
-            except ValueError:
-                st.error('Groq connection failed. Check key access, model and quota.')
-    else:
-        st.info('Groq not configured. Add GROQ_API_KEY privately in Streamlit Secrets or the backend environment.')
+    from maxtrade.groq_settings import render_groq_settings
+    render_groq_settings(secrets)
     from maxtrade.settings import claude_config
     from maxtrade.ai_review import review_claude
     try:

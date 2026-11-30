@@ -211,6 +211,7 @@ def render_market_research(product: str, symbol: str) -> None:
     from maxtrade.coindcx import CoinDCXClient
     from maxtrade.history import ScanHistory
     from maxtrade.groq_ai import add_groq_review
+    from maxtrade.groq_settings import session_groq_config
     from maxtrade.options import DeribitClient
     from maxtrade.paper import PaperLedger, coordinate
 
@@ -225,7 +226,7 @@ def render_market_research(product: str, symbol: str) -> None:
                         secrets = st.secrets.to_dict()
                     except (FileNotFoundError, st.errors.StreamlitSecretNotFoundError):
                         secrets = {}
-                    add_groq_review(report, secrets)
+                    add_groq_review(report, secrets, session_config=session_groq_config())
                 st.session_state["research_report"] = report
                 try:
                     ScanHistory().save_research(report)

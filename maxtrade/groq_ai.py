@@ -13,8 +13,8 @@ from maxtrade.ai_review import REVIEW_PROMPT, REVIEW_SCHEMA, token_usage, valida
 
 
 GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions'
-DEFAULT_MODEL = 'openai/gpt-oss-20b'
-MODELS = {DEFAULT_MODEL, 'openai/gpt-oss-120b'}
+DEFAULT_MODEL = 'openai/gpt-oss-120b'
+MODELS = {DEFAULT_MODEL, 'openai/gpt-oss-20b'}
 PUBLIC_FIELDS = ('product', 'symbol', 'evidence', 'sentiment', 'news', 'derivatives',
                  'historical_shadow', 'quality')
 
@@ -80,9 +80,10 @@ def review_groq(config: GroqConfig, report: dict[str, Any]) -> dict[str, Any]:
 
 
 def add_groq_review(report: dict[str, Any],
-                    secrets: Mapping[str, Any] | None = None) -> None:
+                    secrets: Mapping[str, Any] | None = None, *,
+                    session_config: GroqConfig | None = None) -> None:
     try:
-        config = groq_config(secrets)
+        config = session_config or groq_config(secrets)
         if config is not None:
             report['groq_review'] = review_groq(config, report)
     except ValueError:

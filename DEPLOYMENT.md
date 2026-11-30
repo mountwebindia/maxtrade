@@ -366,10 +366,17 @@ Before using paper outcomes operationally, verify scheduler uptime, shared path,
 ### Optional Groq evidence review
 
 Add `GROQ_API_KEY` privately in Streamlit Secrets or the backend environment.
-Optional `GROQ_MODEL` supports `openai/gpt-oss-20b` (default) and
-`openai/gpt-oss-120b`. Use a dedicated MaxTrade key from the same Groq account
+Optional `GROQ_MODEL` supports `openai/gpt-oss-120b` (default) and
+`openai/gpt-oss-20b`. Use a dedicated MaxTrade key from the same Groq account
 rather than putting a key into GitHub or chat. Settings → AI research mode
 offers **Test Groq connection**. **Run market research** includes a Groq review
 of public evidence when configured. A separately configured worker can also save
 a Groq review. The integration does not install or start a worker, does not send
 paper account or position data to Groq, and does not change any trading decision.
+
+In the authenticated app, Settings → Groq evidence review also accepts a
+masked API key for manual research on the current dashboard session. Use
+**Use key for this session**, then **Test Groq connection**. The session key
+overrides server configuration for that session only; it is never written to
+disk, the app database, browser cookies, or GitHub. Sign-out, a new session,
+or an app restart can clear it. Background workers cannot use session keys.
