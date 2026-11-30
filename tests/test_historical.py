@@ -281,3 +281,27 @@ class HistoricalTests(unittest.TestCase):
             self.assertEqual(ingest("ETH-USD", "1d", 0, 172800, database, session)["status"], "INCOMPLETE")
             with self.assertRaisesRegex(ValueError, "coverage"):
                 load_dataset(database, "ETH-USD", "1d", 0, 172800)
+
+class HistoryRefreshTests(unittest.TestCase):
+    def test_manual_refresh_is_daily_bounded_and_requires_complete_coverage(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from maxtrade.historical_features import refresh_daily_history
+
+        now = datetime(2026, 11, 30, 14, 0, tzinfo=timezone.utc)
+        end = int(now.timestamp()) // 86400 * 86400
+        database = Path('test-data.sqlite3')
+        with patch('maxtrade.historical_features.ingest') as ingest, \
+             patch('maxtrade.historical_features.historical_context') as context:
+            ingest.return_value = {'status': 'INCOMPLETE'}
+            with self.assertRaisesRegex(ValueError, 'incomplete daily history'):
+                refresh_daily_history(database, 'B-BTC_USDT', now)
+            ingest.assert_called_once_with('BTC-USD', '1d', end - 425 * 86400, end, database)
+            context.assert_not_called()
+            ingest.return_value = {'status': 'COMPLETE'}
+            self.assertIs(refresh_daily_history(database, 'ETH', now), context.return_value)
+            self.assertEqual(context.call_args.args[:2], (database, 'ETH'))
+            ingest.reset_mock()
+            with self.assertRaises(ValueError):
+                refresh_daily_history(database, 'B-SOL_USDT', now)
+            ingest.assert_not_called()

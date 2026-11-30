@@ -11,7 +11,7 @@ from typing import Any
 
 import pandas as pd
 
-from maxtrade.historical import GRANULARITIES, parse_candles, quality_report
+from maxtrade.historical import GRANULARITIES, ingest, parse_candles, quality_report
 
 
 FEATURE_VERSION = "daily-causal-v1"
@@ -140,13 +140,30 @@ def performance(returns: list[float]) -> dict[str, Any]:
             "realized_drawdown_pct": drawdown * 100}
 
 
+HISTORICAL_PRODUCTS = {"B-BTC_USDT": "BTC-USD", "B-ETH_USDT": "ETH-USD",
+                       "BTC": "BTC-USD", "ETH": "ETH-USD"}
+
+
+def refresh_daily_history(database: Path, symbol: str, now: datetime) -> dict[str, Any]:
+    """Load a bounded, validated series for the selected asset; never place orders."""
+    if now.utcoffset() is None or symbol not in HISTORICAL_PRODUCTS:
+        raise ValueError("Daily history refresh supports BTC and ETH with UTC-aligned data.")
+    day = 86_400
+    end = int(now.timestamp()) // day * day
+    report = ingest(HISTORICAL_PRODUCTS[symbol], "1d", end - 425 * day, end, database)
+    if report["status"] != "COMPLETE":
+        raise ValueError("Coinbase returned incomplete daily history; no partial series was activated.")
+    return historical_context(database, symbol, datetime.now(timezone.utc))
+
+
 def historical_context(database: Path, symbol: str, now: datetime) -> dict[str, Any]:
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("Historical context requires timezone-aware time")
-    product = {"B-BTC_USDT": "BTC-USD", "B-ETH_USDT": "ETH-USD",
-               "BTC": "BTC-USD", "ETH": "ETH-USD"}.get(symbol)
+    product = HISTORICAL_PRODUCTS.get(symbol)
     if product is None:
         raise ValueError("No historical dataset mapping for this symbol")
+    if not database.is_file():
+        raise ValueError("No historical dataset loaded on this host; BTC/ETH daily ingestion is required.")
     cutoff = int(now.timestamp())
     with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True) as connection:
         candidates = connection.execute(

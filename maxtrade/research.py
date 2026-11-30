@@ -136,19 +136,25 @@ def run_market_research(client: Any, product: str, symbol: str,
 
 
 def manager_reports(report: dict[str, Any], *, review_pending: bool = False) -> list[dict[str, Any]]:
+    groq = report.get('groq_review')
+    review_key = 'groq_review' if isinstance(groq, dict) else 'ai_review'
+    review_error = groq.get('error') if review_key == 'groq_review' else report.get('ai_error')
+    historical = report.get('historical_shadow')
+    historical_error = (historical.get('reason') if isinstance(historical, dict)
+                        and historical.get('status') == 'UNAVAILABLE' else None)
     specifications = [
         ('data-quality', report.get('evidence'), report.get('errors')),
         ('technical-regime', report.get('quality'), None),
         ('news-events', report.get('news'), report.get('news_error')),
         ('sentiment', report.get('sentiment'), report.get('sentiment_error')),
         ('liquidity-derivatives', report.get('derivatives'), report.get('derivatives_error')),
-        ('historical-evidence', report.get('historical_shadow'), None),
-        ('ai-reviewer', report.get('ai_review'), report.get('ai_error')),
+        ('historical-evidence', historical, historical_error),
+        ('ai-reviewer', report.get(review_key), review_error),
         ('performance-analyst', report.get('performance_shadow'), None),
     ]
     agents = []
     evidence_keys = ['evidence', 'quality', 'news', 'sentiment', 'derivatives',
-                     'historical_shadow', 'ai_review', 'performance_shadow']
+                     'historical_shadow', review_key, 'performance_shadow']
     for (name, evidence, error), evidence_key in zip(specifications, evidence_keys):
         unavailable = not evidence or (isinstance(evidence, dict) and evidence.get('status') == 'UNAVAILABLE')
         pending = name == 'ai-reviewer' and review_pending and not evidence and not error
@@ -170,6 +176,11 @@ def manager_reports(report: dict[str, Any], *, review_pending: bool = False) -> 
     return agents
 
 
+def historical_database_path() -> Path:
+    return Path(os.environ.get("MAXTRADE_HISTORICAL_DATABASE",
+                              str(Path(__file__).resolve().parent.parent / "data" / "historical.sqlite3")))
+
+
 def run_coordinated_research(client: Any, product: str, symbol: str) -> dict[str, Any]:
     from maxtrade.paper import coordinate
 
@@ -178,10 +189,8 @@ def run_coordinated_research(client: Any, product: str, symbol: str) -> dict[str
     report["agent"] = "research-coordinator"
     from maxtrade.historical_features import historical_context
 
-    historical_database = Path(os.environ.get("MAXTRADE_HISTORICAL_DATABASE",
-                                              str(Path(__file__).resolve().parent.parent / "data" / "historical.sqlite3")))
     try:
-        report["historical_shadow"] = historical_context(historical_database, symbol, datetime.now(timezone.utc))
+        report["historical_shadow"] = historical_context(historical_database_path(), symbol, datetime.now(timezone.utc))
     except (OSError, sqlite3.Error, KeyError, IndexError, TypeError, ValueError, OverflowError) as error:
         report["historical_shadow"] = {"agent": "historical-shadow", "status": "UNAVAILABLE",
                                        "mode": "SHADOW ONLY", "execution_enabled": False, "reason": str(error)}
@@ -247,6 +256,11 @@ def render_market_research(product: str, symbol: str) -> None:
             st.write(f"Technical bias: {report['technical_bias']}")
             st.write(f"Coordinated decision: {report['decision']}")
             st.caption(f"Created {report['created_at']} · expires {report['expires_at']}")
+            with st.expander("Research roles"):
+                st.dataframe([{"Role": item["agent"], "Status": item["status"],
+                               "Detail": "; ".join(item["blockers"])}
+                              for item in manager_reports(report)], hide_index=True, width="stretch")
+                st.caption("Roles are checks in this report, not independently running background workers.")
             rows = [{"Timeframe": item["interval"], "Direction": item["action"],
                      "Close": item["values"]["close"], "RSI": item["values"]["rsi"],
                      "Price unit": item["price_unit"], "Candle closed": item["event_time"],
@@ -288,6 +302,17 @@ def render_market_research(product: str, symbol: str) -> None:
                     st.caption("Descriptive historical samples, not predicted probabilities or paper-policy validation.")
                 else:
                     st.caption(historical["reason"])
+                    from maxtrade.historical_features import HISTORICAL_PRODUCTS, refresh_daily_history
+
+                    if symbol in HISTORICAL_PRODUCTS and st.button(
+                        "Refresh daily historical evidence", key="refresh_research_history"
+                    ):
+                        try:
+                            with st.spinner("Validating 425 closed daily candles from Coinbase..."):
+                                refresh_daily_history(historical_database_path(), symbol, datetime.now(timezone.utc))
+                            st.success("Daily history verified on this host. Run market research again to use it.")
+                        except (RequestException, OSError, sqlite3.Error, KeyError, TypeError, ValueError, ArithmeticError):
+                            st.warning("Daily history could not be verified. The existing research report is unchanged.")
             groq = report.get('groq_review')
             if groq:
                 st.markdown('**Groq evidence review · research only**')

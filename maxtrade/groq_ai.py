@@ -82,12 +82,20 @@ def review_groq(config: GroqConfig, report: dict[str, Any]) -> dict[str, Any]:
 def add_groq_review(report: dict[str, Any],
                     secrets: Mapping[str, Any] | None = None, *,
                     session_config: GroqConfig | None = None) -> None:
+    failure = 'Groq is not configured; set a session key or hosting secret.'
     try:
         config = session_config or groq_config(secrets)
         if config is not None:
             report['groq_review'] = review_groq(config, report)
+        else:
+            report['groq_review'] = {'provider': 'Groq', 'status': 'UNAVAILABLE',
+                                     'shadow_only': True, 'execution_enabled': False, 'error': failure}
     except ValueError:
         report['groq_review'] = {
             'provider': 'Groq', 'status': 'UNAVAILABLE', 'shadow_only': True,
             'execution_enabled': False, 'error': 'Check Groq configuration, quota or response.',
         }
+    if report.get('agent') == 'research-manager-v1':
+        from maxtrade.research import manager_reports
+
+        report['agents'] = manager_reports(report)

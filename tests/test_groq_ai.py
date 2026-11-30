@@ -52,3 +52,29 @@ class GroqReviewTests(unittest.TestCase):
         add_groq_review(report, secrets)
         self.assertEqual(report['decision'], 'NO TRADE')
         self.assertNotIn(self.key, repr(report))
+
+
+    @patch('maxtrade.groq_ai.review_groq')
+    def test_manager_snapshot_tracks_groq_result_without_changing_decision(self, review):
+        from maxtrade.research import manager_reports
+
+        report = {'agent': 'research-manager-v1', 'created_at': '2026-11-30T12:00:00+00:00',
+                  'decision': 'NO TRADE', 'execution_enabled': False,
+                  'ai_error': 'Azure was not configured',
+                  'historical_shadow': {'status': 'UNAVAILABLE', 'reason': 'No dataset'}}
+        report['agents'] = manager_reports(report)
+        review.return_value = {'provider': 'Groq', 'status': 'AVAILABLE', 'verdict': 'CLEAR'}
+        add_groq_review(report, session_config=self.config)
+        roles = {role['agent']: role for role in report['agents']}
+        self.assertEqual(roles['ai-reviewer']['status'], 'AVAILABLE')
+        self.assertEqual(roles['ai-reviewer']['evidence_key'], 'groq_review')
+        self.assertFalse(roles['ai-reviewer']['execution_enabled'])
+        self.assertEqual(roles['historical-evidence']['blockers'], ['No dataset'])
+        self.assertEqual(report['decision'], 'NO TRADE')
+        self.assertFalse(report['execution_enabled'])
+
+        with patch('maxtrade.groq_ai.groq_config', return_value=None):
+            add_groq_review(report)
+        roles = {role['agent']: role for role in report['agents']}
+        self.assertEqual(roles['ai-reviewer']['status'], 'UNAVAILABLE')
+        self.assertIn('session key', roles['ai-reviewer']['blockers'][0])
