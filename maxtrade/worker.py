@@ -123,6 +123,11 @@ def run_once(path: Path, symbols: list[str], ai_config: AzureOpenAIConfig | None
                     report['gemini_shadow'] = {'status': 'UNAVAILABLE', 'shadow_only': True,
                                               'execution_enabled': False,
                                               'error': 'Gemini shadow failed; verify private configuration, quota and response.'}
+            from maxtrade.groq_ai import add_groq_review
+            try:
+                add_groq_review(report, worker_private_secrets(shadow_secrets_file))
+            except (OSError, ValueError):
+                logging.warning('Groq private settings unavailable; continuing without a Groq review')
             history.save_research(report)
             if report['technical_bias'] in {'LONG', 'SHORT'} and not report['errors']:
                 hourly = next(item for item in report['evidence'] if item['interval'] == '1h')

@@ -362,3 +362,14 @@ Messages include PAPER ONLY research decisions, queued/open/closed/cancelled pos
 Credentials are not configured by publishing source. Do not grant the bot exchange permissions. Ordinary Telegram chats are not end-to-end encrypted; choose a private destination. A managed persistent host, off-host backups and private service configuration remain prerequisites for Mac-independent 24/7 operation.
 
 Before using paper outcomes operationally, verify scheduler uptime, shared path, source quotas/terms, backup restoration and forward evaluation. No profitability or live-trading readiness is implied by software tests.
+
+### Optional Groq evidence review
+
+Add `GROQ_API_KEY` privately in Streamlit Secrets or the backend environment.
+Optional `GROQ_MODEL` supports `openai/gpt-oss-20b` (default) and
+`openai/gpt-oss-120b`. Use a dedicated MaxTrade key from the same Groq account
+rather than putting a key into GitHub or chat. Settings → AI research mode
+offers **Test Groq connection**. **Run market research** includes a Groq review
+of public evidence when configured. A separately configured worker can also save
+a Groq review. The integration does not install or start a worker, does not send
+paper account or position data to Groq, and does not change any trading decision.

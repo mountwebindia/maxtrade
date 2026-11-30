@@ -210,6 +210,7 @@ def render_market_research(product: str, symbol: str) -> None:
 
     from maxtrade.coindcx import CoinDCXClient
     from maxtrade.history import ScanHistory
+    from maxtrade.groq_ai import add_groq_review
     from maxtrade.options import DeribitClient
     from maxtrade.paper import PaperLedger, coordinate
 
@@ -220,6 +221,11 @@ def render_market_research(product: str, symbol: str) -> None:
             try:
                 with st.spinner("Checking 1h and 4h evidence..."):
                     report = run_coordinated_research(client, product, symbol)
+                    try:
+                        secrets = st.secrets.to_dict()
+                    except (FileNotFoundError, st.errors.StreamlitSecretNotFoundError):
+                        secrets = {}
+                    add_groq_review(report, secrets)
                 st.session_state["research_report"] = report
                 try:
                     ScanHistory().save_research(report)
@@ -275,6 +281,16 @@ def render_market_research(product: str, symbol: str) -> None:
                     st.caption("Descriptive historical samples, not predicted probabilities or paper-policy validation.")
                 else:
                     st.caption(historical["reason"])
+            groq = report.get('groq_review')
+            if groq:
+                st.markdown('**Groq evidence review · research only**')
+                if groq['status'] == 'AVAILABLE':
+                    st.caption(f"{groq['model']} · {groq['verdict']} · not a trade approval")
+                    st.text(groq['summary'])
+                    for concern in groq['concerns']:
+                        st.text(f'Concern: {concern}')
+                else:
+                    st.warning(groq['error'])
             st.write("Paper risk review")
             reviewed = st.checkbox("News and event risks reviewed", value=False, key=f"review_{report['created_at']}")
             try:
