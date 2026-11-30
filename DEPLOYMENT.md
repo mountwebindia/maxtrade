@@ -380,3 +380,29 @@ masked API key for manual research on the current dashboard session. Use
 overrides server configuration for that session only; it is never written to
 disk, the app database, browser cookies, or GitHub. Sign-out, a new session,
 or an app restart can clear it. Background workers cannot use session keys.
+
+### BTC/ETH adaptive shadow forecasts
+
+On demand, run **Market research** for BTC/ETH spot. Each market uses a
+non-overlapping four-hour forecast from the next hourly boundary. Research
+collects completed technical candles, CoinDesk headlines, Fear & Greed and
+Deribit funding/spread, records what was available, and never invents missing
+data. Groq reviews evidence separately and does not train the numeric model.
+See **History → Records → Shadow forecast scorecard** for prospective accuracy,
+scored sample size, pending/data-gap counts and Brier scores versus the
+historical up-rate baseline. Flat outcomes count as not-up. This direction
+score is not simulated P&L or trading accuracy.
+
+After 60 scored non-overlapping windows per market (and 10 in each class),
+the fixed logistic candidate refits at issue time on past resolved snapshots
+only; timestamps and original scores are preserved. No backfilled public
+news/sentiment labels and no automatic strategy promotion. The separate
+Coinbase historical walk-forward registry still runs independently.
+
+For unattended research on a persistent host, schedule
+`python -m scripts.forecast_worker --database /path/to/scan_history.sqlite3`
+hourly (for example, at minute 15), using the same durable SQLite path as the
+dashboard. This research-only command does not call the trading worker or
+submit orders. Streamlit Community Cloud does not start this command and
+local data can be lost on restart/redeploy; a session-only Groq key cannot
+be used by a background worker.

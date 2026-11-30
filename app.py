@@ -406,6 +406,8 @@ def render_analysis_records() -> None:
     st.caption("Local analysis records · Latest 50 scans shown.")
     try:
         history = ScanHistory()
+        from maxtrade.adaptive_forecast import render_forecast_history
+        render_forecast_history(history.path)
         from maxtrade.accuracy import render_daily_accuracy
         render_daily_accuracy(history)
         summaries = history.recent()

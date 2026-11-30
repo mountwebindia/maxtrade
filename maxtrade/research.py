@@ -229,7 +229,13 @@ def render_market_research(product: str, symbol: str) -> None:
                     add_groq_review(report, secrets, session_config=session_groq_config())
                 st.session_state["research_report"] = report
                 try:
-                    ScanHistory().save_research(report)
+                    history = ScanHistory()
+                    from maxtrade.adaptive_forecast import update_forecast
+                    try:
+                        update_forecast(history.path, client, report)
+                    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, ArithmeticError):
+                        report['forecast_scoring'] = 'Shadow forecast unavailable; market research retained.'
+                    history.save_research(report)
                 except (OSError, sqlite3.Error, ValueError) as error:
                     st.warning(f"Report not saved: {error}")
             finally:
@@ -292,6 +298,23 @@ def render_market_research(product: str, symbol: str) -> None:
                         st.text(f'Concern: {concern}')
                 else:
                     st.warning(groq['error'])
+            forecast = report.get('adaptive_forecast')
+            if forecast:
+                st.markdown('**4-hour directional forecast · shadow only**')
+                start = datetime.fromtimestamp(forecast['start_ms'] / 1000, timezone.utc)
+                end = datetime.fromtimestamp(forecast['end_ms'] / 1000, timezone.utc)
+                st.caption(f"{start:%d %b %H:%M}–{end:%d %b %H:%M} UTC · {forecast['training_samples']} training windows")
+                if forecast['probability_up'] is None:
+                    st.info('Collecting outcomes. No model forecast until there is enough scored data.')
+                else:
+                    st.write(f"Up score: {forecast['probability_up']:.1%} (uncalibrated; not a trade signal)")
+                if all(forecast['source_coverage'].values()):
+                    st.caption('All four data checks available at issue time.')
+                else:
+                    missing = ', '.join(key for key, present in forecast['source_coverage'].items() if not present)
+                    st.caption(f'Data unavailable at issue time: {missing}.')
+            if report.get('forecast_scoring'):
+                st.caption(report['forecast_scoring'])
             st.write("Paper risk review")
             reviewed = st.checkbox("News and event risks reviewed", value=False, key=f"review_{report['created_at']}")
             try:
