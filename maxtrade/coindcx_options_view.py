@@ -1,4 +1,4 @@
-"""Private manual CoinDCX ETH options snapshots; no automated market data access."""
+"""Private manual CoinDCX options snapshots; no automated market data access."""
 from __future__ import annotations
 
 import csv
@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 import io
 import re
 
-COINDCX_CHAIN = "https://coindcx.com/options/eth"
+COINDCX_CHAINS = {"BTC": "https://coindcx.com/options/btc", "ETH": "https://coindcx.com/options/eth"}
 COLUMNS = ("expiry", "strike", "side", "bid", "ask", "mark", "ltp", "iv_pct", "oi", "volume_24h")
 MAX_BYTES = 32_768
 MAX_ROWS = 150
@@ -80,15 +80,16 @@ def parse_observed_at(raw: str, now: datetime) -> datetime:
 def render_coindcx_options(key: str) -> None:
     import streamlit as st
 
-    st.subheader("CoinDCX ETH Options")
-    st.link_button("Open CoinDCX ETH option chain", COINDCX_CHAIN)
+    st.subheader("CoinDCX Options")
+    asset = st.radio("Underlying", ["BTC", "ETH"], index=1, horizontal=True, key=f"coindcx_asset_{key}")
+    st.link_button(f"Open CoinDCX {asset} option chain", COINDCX_CHAINS[asset])
     st.info("Manual snapshot only. No live feed, automatic refresh, trade signals, alerts, or orders.")
     st.caption("For private review, paste only option quotes you are allowed to use. "
                "Do not paste an API key, account data or credentials. This view does not save the snapshot.")
     st.code(",".join(COLUMNS), language=None)
     st.caption("Expiry: YYYY-MM-DD. Side: CALL or PUT. Use numbers as quoted (no K/M, commas or % signs). "
-               "Leave unavailable quote fields blank. Prices are CoinDCX ETH option quotes in USDT.")
-    with st.form(f"coindcx_options_manual_{key}", clear_on_submit=True):
+               "Leave unavailable quote fields blank. Prices are CoinDCX option quotes in USDT.")
+    with st.form(f"coindcx_options_manual_{key}_{asset}", clear_on_submit=True):
         stamp = st.text_input("Time you observed the quotes", placeholder="YYYY-MM-DDTHH:MM:SS+05:30")
         raw = st.text_area("CoinDCX option rows (CSV)", max_chars=MAX_BYTES, height=150)
         submit = st.form_submit_button("View snapshot")
@@ -101,7 +102,7 @@ def render_coindcx_options(key: str) -> None:
     except ValueError as exc:
         st.error(str(exc))
         return
-    st.caption(f"CoinDCX · manually entered, not independently verified · observed {observed:%Y-%m-%d %H:%M:%S UTC}")
+    st.caption(f"CoinDCX {asset} · manually entered, not independently verified · observed {observed:%Y-%m-%d %H:%M:%S UTC}")
     if now - observed > timedelta(minutes=5):
         st.warning("Snapshot is stale (over five minutes old). Check current quotes on CoinDCX.")
     st.dataframe(rows, column_order=list(COLUMNS), hide_index=True, width="stretch")
