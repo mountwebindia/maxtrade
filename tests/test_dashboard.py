@@ -281,12 +281,12 @@ class DashboardTests(unittest.TestCase):
         import json
         layout = {'chart_wheel_zoom': True, 'chart_window': 'Custom UTC range',
               'chart_from': '2026-10-07T00:00:00+00:00', 'chart_to': '2026-10-08T00:00:00+00:00'}
-        app.query_params.update({'view': 'chart', 'product': 'Options', 'pair': 'ETH', 'interval': '15m',
+        app.query_params.update({'view': 'chart', 'product': 'Futures', 'pair': 'B-ETH_USDT', 'interval': '15m',
                     'layout': json.dumps(layout)})
         app.run(timeout=15)
         self.assertFalse(app.exception)
         self.assertEqual(app.radio(key='chart_interval').value, '15m')
-        self.assertEqual(app.selectbox(key='chart_underlying').value, 'ETH')
+        self.assertEqual(app.selectbox(key='chart_market_Futures').value, 'B-ETH_USDT')
         self.assertTrue(app.toggle(key='chart_wheel_zoom').value)
         self.assertEqual(app.selectbox(key='chart_window').value, 'Custom UTC range')
         self.assertEqual(json.loads(app.query_params['layout'])['chart_from'], layout['chart_from'])
@@ -298,12 +298,12 @@ class DashboardTests(unittest.TestCase):
         app.selectbox(key='chart_custom_minutes').select(120).run()
         self.assertFalse(app.exception)
         self.assertEqual(app.query_params['interval'], '120m')
-        self.assertEqual(app.selectbox(key='chart_underlying').value, 'ETH')
+        self.assertEqual(app.selectbox(key='chart_market_Futures').value, 'B-ETH_USDT')
         app.button(key='chart_back').click().run()
         self.assertFalse(app.exception)
         self.assertNotIn('view', app.query_params)
         self.assertEqual(app.session_state['navigation'], 'Chart')
-        self.assertEqual(app.selectbox(key='chart_underlying').value, 'ETH')
+        self.assertEqual(app.selectbox(key='chart_market_Futures').value, 'B-ETH_USDT')
 
     def test_options_minute_workspace_uses_underlying_feed_without_research(self):
         def render():
@@ -756,108 +756,60 @@ class DashboardTests(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertTrue(any("does not match" in item.value for item in app.caption))
 
-    def test_chart_options_refresh_and_selection_invalidation(self):
-        from datetime import datetime, timedelta, timezone
-        from time import time
-        now = datetime.now(timezone.utc)
-        chain = [{'Expiry UTC': (now + timedelta(days=days)).isoformat(), 'Strike USD': 100} for days in (8, 21)]
-        end = int(time() * 1000) // 3600000 * 3600000
-        candles = [{"time": end - (80 - index) * 3600000, "open": 100 + index * .1,
-                    "high": 102 + index * .1, "low": 98 + index * .1,
-                    "close": 100 + index * .1} for index in range(80)]
+    def test_chart_options_selects_coindcx_and_never_opens_deribit(self):
         with patch("maxtrade.chart_page.DeribitClient") as client, \
-            patch("maxtrade.chart_page.scan_options", return_value=[]) as scanner, \
-            patch('maxtrade.options.option_chain', return_value=chain), \
-            patch("maxtrade.options.render_oi_profiles"):
-            client.return_value.underlying_candles.return_value = candles
+                patch("maxtrade.chart_page.scan_options") as scanner:
             app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20)
             app.session_state["navigation"] = "Chart"
             app.run()
-            next(widget for widget in app.radio if widget.label == "Chart market type").set_value("Options").run()
-            next(button for button in app.button if button.key == "chart_refresh").click().run()
+            app.radio(key="chart_product").set_value("Options").run()
             self.assertFalse(app.exception)
-            self.assertEqual(len(app.get("plotly_chart")), 1)
-            self.assertTrue(client.return_value.session.close.called)
-            self.assertEqual(scanner.call_args.kwargs['minimum_days'], 3)
-            self.assertEqual(scanner.call_args.kwargs['expiry_ms'], int((now + timedelta(days=8)).timestamp() * 1000))
-            scanned = scanner.call_count
-            app.button(key='chart_zoom_in').click().run()
-            self.assertEqual(scanner.call_count, scanned)
-            app.selectbox(key='chart_chain_expiry').select(chain[1]['Expiry UTC']).run()
-            self.assertEqual(scanner.call_count, scanned + 1)
-            self.assertEqual(scanner.call_args.kwargs['expiry_ms'], int((now + timedelta(days=21)).timestamp() * 1000))
-            app.selectbox(key='chart_minimum_days').select(15).run()
-            self.assertEqual(scanner.call_count, scanned + 2)
-            self.assertEqual(scanner.call_args.kwargs['minimum_days'], 15)
-            next(widget for widget in app.selectbox if widget.label == "Chart underlying").select("ETH").run()
-            self.assertEqual(len(app.get("plotly_chart")), 1)
-            self.assertEqual(app.session_state["chart_snapshot"]["selection"], ("Options", "1h", "ETH"))
-            self.assertEqual(client.return_value.underlying_candles.call_args.args, ("ETH", "1h"))
-            self.assertTrue(client.return_value.underlying_candles.call_args.kwargs["include_open"])
-            client.return_value.underlying_candles.side_effect = ValueError("Feed unavailable")
-            next(button for button in app.button if button.key == "chart_refresh").click().run()
+            self.assertEqual(app.radio(key="coindcx_asset_chart").value, "ETH")
+            app.radio(key="coindcx_asset_chart").set_value("BTC").run()
             self.assertFalse(app.exception)
-            self.assertEqual(len(app.get("plotly_chart")), 1)
-            self.assertTrue(any("showing saved snapshot" in warning.value for warning in app.warning))
-            app.selectbox(key='chart_minimum_days').select(7).run()
-            self.assertTrue(any('saved plans hidden' in warning.value for warning in app.warning))
-            next(widget for widget in app.selectbox if widget.label == "Chart underlying").select("BTC").run()
-            self.assertEqual(len(app.get("plotly_chart")), 0)
-            self.assertTrue(any("no signal generated" in error.value for error in app.error))
-
-    def test_options_state_has_enabled_scan_and_underlying_selection(self):
-        from datetime import datetime, timedelta, timezone
-        rows = [{'Expiry UTC': (datetime.now(timezone.utc) + timedelta(days=8)).isoformat(), 'Strike USD': 85000}]
-        with patch('maxtrade.options.option_chain', return_value=rows), patch('maxtrade.options.DeribitClient'):
-            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20).run()
-            app.radio[0].set_value("Options").run()
-        self.assertFalse(app.exception)
-        self.assertFalse(next(button for button in app.button if button.label == 'Scan markets now').disabled)
-        self.assertFalse(app.selectbox[1].disabled)
-        self.assertEqual(app.selectbox[1].value, 10)
-        underlying = next(widget for widget in app.selectbox if widget.label == "Underlying")
-        self.assertEqual(underlying.options, ["BTC", "ETH"])
-        self.assertTrue(any("premiums in BTC" in caption.value for caption in app.caption))
-
-    def test_options_scan_uses_deribit_and_hides_stale_currency_results(self):
-        from datetime import datetime, timedelta, timezone
-        now = datetime.now(timezone.utc)
-        chain = [{'Expiry UTC': (now + timedelta(days=days)).isoformat(), 'Strike USD': 85000} for days in (8, 21)]
-        rows = [{"Market": "BTC-TEST-C", "Source": "Deribit", "Signal": "WATCH CALL",
-                 "Premium currency": "BTC", "Price": .0205, "Bid": .02, "Ask": .021,
-                 "Reason": "Research candidate"}]
-        with patch("maxtrade.options.scan_options", return_value=rows) as scanner, \
-            patch('maxtrade.options.option_chain', return_value=chain), \
-                patch("maxtrade.options.DeribitClient"), patch("maxtrade.history.ScanHistory") as history:
-            history.return_value.worker_status.return_value = None
-            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20).run()
-            app.radio[0].set_value("Options").run()
-            app.selectbox(key='signals_minimum_days').select(7).run()
-            next(button for button in app.button if button.label == 'Scan markets now').click().run()
-            self.assertFalse(app.exception)
-            self.assertEqual(scanner.call_args.args[1:4], ("BTC", "1h", 10))
-            self.assertEqual(scanner.call_args.kwargs['minimum_days'], 7)
-            self.assertEqual(scanner.call_args.kwargs['expiry_ms'], int((now + timedelta(days=8)).timestamp() * 1000))
-            self.assertTrue(any("WATCH CALL" in item.value for item in app.caption))
-            app.selectbox(key='signals_minimum_days').select(15).run()
-            self.assertTrue(any('Settings changed' in item.value for item in app.info))
-            self.assertFalse(any('WATCH CALL' in item.value for item in app.caption))
-            next(button for button in app.button if button.label == 'Scan markets now').click().run()
-            self.assertEqual(scanner.call_args.kwargs['minimum_days'], 15)
-            self.assertEqual(scanner.call_args.kwargs['expiry_ms'], int((now + timedelta(days=21)).timestamp() * 1000))
-            next(widget for widget in app.selectbox if widget.label == "Underlying").select("ETH").run()
-            self.assertTrue(any("Settings changed" in item.value for item in app.info))
-            self.assertFalse(any("WATCH CALL" in item.value for item in app.caption))
-
-    def test_options_scan_disabled_without_an_eligible_expiry(self):
-        with patch('maxtrade.options.option_chain', return_value=[]), \
-                patch('maxtrade.options.DeribitClient'), patch('maxtrade.options.scan_options') as scanner:
-            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'app.py'), default_timeout=20).run()
-            app.radio(key='market_type').set_value('Options').run()
-            self.assertFalse(app.exception)
-            self.assertTrue(next(button for button in app.button if button.label == 'Scan markets now').disabled)
-            self.assertTrue(any('No available BTC expiries' in item.value for item in app.info))
+            self.assertTrue(any("Manual snapshot only" in item.value for item in app.info))
+            self.assertFalse(any(button.key == "chart_refresh" for button in app.button))
+            client.assert_not_called()
             scanner.assert_not_called()
+
+    def test_signals_options_has_btc_eth_and_no_scan_button(self):
+        from maxtrade.coindcx_options_view import COINDCX_CHAINS
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20).run()
+        app.radio(key="market_type").set_value("Options").run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.radio(key="coindcx_asset_signals").options, ["BTC", "ETH"])
+        self.assertEqual(COINDCX_CHAINS, {"BTC": "https://coindcx.com/options/btc",
+                                          "ETH": "https://coindcx.com/options/eth"})
+        self.assertFalse(any(button.label == "Scan markets now" for button in app.button))
+        self.assertTrue(any(button.label == "View snapshot" for button in app.button))
+
+    def test_options_snapshot_is_not_reused_on_asset_switch_or_delivered(self):
+        from datetime import datetime, timezone
+        from maxtrade.coindcx_options_view import COLUMNS
+        with patch("maxtrade.options.DeribitClient") as client, \
+                patch("maxtrade.notifications.deliver_dashboard_notifications") as deliver:
+            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20).run()
+            app.radio(key="market_type").set_value("Options").run()
+            next(t for t in app.text_input if t.label == "Time you observed the quotes").set_value(
+                datetime.now(timezone.utc).isoformat())
+            next(t for t in app.text_area if t.label == "CoinDCX option rows (CSV)").set_value(
+                ",".join(COLUMNS) + "\n2026-12-11,1725,PUT,12,13,12.5,12.2,52,100,500")
+            next(button for button in app.button if button.label == "View snapshot").click().run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any("CoinDCX ETH · manually entered" in item.value for item in app.caption))
+            app.radio(key="coindcx_asset_signals").set_value("BTC").run()
+            self.assertFalse(app.exception)
+            self.assertFalse(any("manually entered, not independently verified" in item.value for item in app.caption))
+            client.assert_not_called()
+            deliver.assert_not_called()
+
+    def test_options_missing_snapshot_keeps_auto_scan_off(self):
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=20).run()
+        app.radio(key="market_type").set_value("Options").run()
+        next(button for button in app.button if button.label == "View snapshot").click().run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("quote time" in item.value for item in app.error))
+        self.assertTrue(any("No live feed" in item.value for item in app.info))
 
     def test_signal_filters_preserve_snapshot_and_csv_access(self):
         rows = [{"Market": "BTCUSDT", "Signal": "LONG", "Reason": "Trend aligned"},
