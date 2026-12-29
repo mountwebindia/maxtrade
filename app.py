@@ -12,7 +12,6 @@ from maxtrade.history import ScanHistory
 from maxtrade.options import DeribitClient, scan_options, render_option_chain, render_option_selection
 from maxtrade.presentation import signal_card
 from maxtrade.scanner import QUOTE_CURRENCIES, scan_futures, scan_spot
-from maxtrade.settings import credential_status
 from maxtrade.auth import sign_out, require_login
 
 
@@ -484,14 +483,9 @@ with api_tab:
         render_azure_settings()
     with st.expander("Telegram alerts", icon=":material/notifications:"):
         render_telegram_settings()
-    with st.expander("Exchange configuration", icon=":material/settings_ethernet:"):
-        try:
-            local_secrets = st.secrets.to_dict()
-        except (FileNotFoundError, st.errors.StreamlitSecretNotFoundError):
-            local_secrets = {}
-        st.info(credential_status(secrets=local_secrets))
-        st.caption("Configuration only. Credentials are not sent to CoinDCX; authentication and order execution are disabled.")
-        st.warning("Never share or commit API keys. Withdrawal permissions must remain disabled.")
+    with st.expander("CoinDCX balance (read-only)", icon=":material/settings_ethernet:"):
+        from maxtrade.coindcx_balance import render_balance_lookup
+        render_balance_lookup()
     if st.button("Sign out", icon=":material/logout:", key="desktop_logout"):
         sign_out()
         st.rerun()
