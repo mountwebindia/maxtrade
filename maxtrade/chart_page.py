@@ -286,6 +286,10 @@ def render_chart_page(workspace: bool = False) -> None:
         render_stock_page()
         return
     product, interval, pair, live = render_chart_controls(workspace)
+    if product == "Options":
+        from maxtrade.coindcx_options_view import render_coindcx_options
+        render_coindcx_options("chart")
+        return
     st.fragment(run_every='10s' if live else None)(render_chart_snapshot)(product, interval, pair, live, workspace)
     if not workspace:
         render_market_research(product, pair)
@@ -353,6 +357,8 @@ def render_chart_controls(workspace: bool = False) -> tuple[str, str, str, bool]
         </style>''', unsafe_allow_html=True)
     product = st.radio("Chart market type", ["Spot", "Futures", "Options"], horizontal=True,
                        label_visibility="collapsed", key="chart_product", width="stretch")
+    if product == "Options":
+        return product, "", "", False
     with st.container(key='chart_market_header'):
         header = st.columns([7, 1, 3])
     st.markdown('''<style>

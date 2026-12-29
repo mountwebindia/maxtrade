@@ -9,7 +9,7 @@ import streamlit as st
 from maxtrade.coindcx import CoinDCXClient
 from maxtrade.chart_page import render_chart_page
 from maxtrade.history import ScanHistory
-from maxtrade.options import DeribitClient, scan_options, render_option_chain, render_option_selection
+from maxtrade.coindcx_options_view import render_coindcx_options
 from maxtrade.presentation import signal_card
 from maxtrade.scanner import QUOTE_CURRENCIES, scan_futures, scan_spot
 from maxtrade.settings import credential_status
@@ -250,13 +250,13 @@ with st.sidebar:
 signals_tab, chart_tab, history_tab, api_tab = st.tabs(["Signals", "Chart", "History", "Settings"], key="navigation", on_change="rerun")
 with signals_tab:
     product = st.radio("Market type", ["Spot", "Futures", "Options"], horizontal=True, label_visibility="collapsed", key="market_type", width="stretch")
-    with st.container(key='signals_controls'):
-        controls = st.columns([1, 1, 1])
-    interval = controls[0].selectbox("Timeframe", ["1h", "4h"])
-    limit = controls[1].selectbox("Scan limit", [5, 10, 15, 20, 25, 30], index=1)
-    currency = controls[2].selectbox("Underlying", ["BTC", "ETH"]) if product == "Options" else None
-    selected_market = None
-    if product != 'Options':
+    if product == "Options":
+        render_coindcx_options("signals")
+    else:
+        with st.container(key='signals_controls'):
+            controls = st.columns([1, 1, 1])
+        interval = controls[0].selectbox("Timeframe", ["1h", "4h"])
+        limit = controls[1].selectbox("Scan limit", [5, 10, 15, 20, 25, 30], index=1)
         catalog_key = f'signal_catalog_{product}'
         catalog = st.session_state.get(catalog_key, ['BTCUSDT', 'ETHUSDT'] if product == 'Spot' else ['B-BTC_USDT', 'B-ETH_USDT'])
         selected_market = controls[2].selectbox('Coin', ['All markets', *catalog], key=f'signal_coin_{product}')
@@ -276,17 +276,12 @@ with signals_tab:
             finally:
                 client.session.close()
         selected_market = None if selected_market == 'All markets' else selected_market
-    gold_only = st.selectbox("Asset group", ["All markets", "Gold-backed tokens"], key="scan_asset_group") == "Gold-backed tokens" if product != "Options" else False
-    if gold_only:
-        st.caption("PAXG / XAUT · gold-backed tokens · active CoinDCX markets only, not gold options")
-    option_settings = None
-    if product == "Options":
-        option_settings = render_option_selection(currency, 'signals')
-        st.caption(f"Deribit · {option_settings[0]}–45 day expiry · premiums in {currency}")
-    else:
+        gold_only = st.selectbox("Asset group", ["All markets", "Gold-backed tokens"], key="scan_asset_group") == "Gold-backed tokens"
+        if gold_only:
+            st.caption("PAXG / XAUT · gold-backed tokens · active CoinDCX markets only, not gold options")
         st.caption(f"CoinDCX · {product.lower()} · {interval} candles")
-    scan = st.button("Scan markets now", type="primary", width="stretch", icon=":material/radar:",
-                     disabled=option_settings is not None and option_settings[1] is None)
+        scan = st.button("Scan markets now", type="primary", width="stretch", icon=":material/radar:")
+
 
 def show_signals(rows: list[dict], key: str) -> None:
     from maxtrade.presentation import render_decision_styles
@@ -309,94 +304,78 @@ def show_signals(rows: list[dict], key: str) -> None:
         st.dataframe(pd.DataFrame(visible), hide_index=True, width="stretch")
 
 with signals_tab:
+ if product != "Options":
+  if scan:
+      source = "CoinDCX"
+      with st.spinner(f"Scanning {product.lower()} markets on {source}…"):
+         progress_bar = st.progress(0, text="Discovering active markets and loading tickers…")
+         def report_progress(done: int, total: int, market: str) -> None:
+             progress_bar.progress(done / total, text=f"Checked {done}/{total}: {market}")
 
- if scan:
-     source = "Deribit" if product == "Options" else "CoinDCX"
-     with st.spinner(f"Scanning {product.lower()} markets on {source}…"):
-        progress_bar = st.progress(0, text="Discovering active markets and loading tickers…")
-        def report_progress(done: int, total: int, market: str) -> None:
-            progress_bar.progress(done / total, text=f"Checked {done}/{total}: {market}")
+         client = CoinDCXClient()
+         try:
+             if product == "Spot":
+                 results = scan_spot(client, interval, limit, progress=report_progress, **({"gold_only": True} if gold_only else {}), **({'market': selected_market} if selected_market else {}))
+             else:
+                 results = scan_futures(client, interval, limit, progress=report_progress, **({"gold_only": True} if gold_only else {}), **({'market': selected_market} if selected_market else {}))
+             st.session_state["scan_results"] = results
+             st.session_state["scan_product"] = product
+             st.session_state["scan_interval"] = interval
+             st.session_state["scan_limit"] = limit
+             st.session_state["scan_gold_only"] = gold_only
+             st.session_state['scan_market'] = selected_market
+             st.session_state["scan_time"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+             try:
+                 history = ScanHistory()
+                 scan_id = history.save(product, interval, limit, st.session_state["scan_time"], results)
+                 st.caption(f"Snapshot #{scan_id} saved")
+                 if product == 'Futures':
+                     from maxtrade.notifications import deliver_dashboard_notifications
+                     deliver_dashboard_notifications(history)
+             except (OSError, sqlite3.Error, ValueError) as error:
+                 st.warning(f"Scan completed, but history could not be saved: {error}")
+         except Exception as error:
+             st.error(f"Market scan failed: {error}")
+             st.session_state.pop("scan_results", None)
+         finally:
+             client.session.close()
+             progress_bar.empty()
 
-        client = DeribitClient() if product == "Options" else CoinDCXClient()
-        try:
-            if product == "Options":
-                results = scan_options(client, currency, interval, limit, progress=report_progress,
-                                       minimum_days=option_settings[0], expiry_ms=option_settings[1])
-            elif product == "Spot":
-                results = scan_spot(client, interval, limit, progress=report_progress, **({"gold_only": True} if gold_only else {}), **({'market': selected_market} if selected_market else {}))
-            else:
-                results = scan_futures(client, interval, limit, progress=report_progress, **({"gold_only": True} if gold_only else {}), **({'market': selected_market} if selected_market else {}))
-            st.session_state["scan_results"] = results
-            st.session_state["scan_product"] = product
-            st.session_state["scan_interval"] = interval
-            st.session_state["scan_limit"] = limit
-            st.session_state["scan_currency"] = currency
-            st.session_state['scan_option_settings'] = option_settings
-            st.session_state["scan_gold_only"] = gold_only
-            st.session_state['scan_market'] = selected_market
-            st.session_state["scan_time"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            try:
-                history = ScanHistory()
-                scan_id = history.save(product, interval, limit, st.session_state["scan_time"], results)
-                st.caption(f"Snapshot #{scan_id} saved")
-                if product in {'Futures', 'Options'}:
-                    from maxtrade.notifications import deliver_dashboard_notifications
-                    deliver_dashboard_notifications(history)
-            except (OSError, sqlite3.Error, ValueError) as error:
-                st.warning(f"Scan completed, but history could not be saved: {error}")
-        except Exception as error:
-            st.error(f"Market scan failed: {error}")
-            st.session_state.pop("scan_results", None)
-        finally:
-            client.session.close()
-            progress_bar.empty()
+  results = st.session_state.get("scan_results", [])
+  if results:
+     if (
+         st.session_state.get("scan_product") != product
+         or st.session_state.get("scan_interval") != interval
+         or st.session_state.get("scan_limit") != limit
+         or st.session_state.get("scan_gold_only", False) != gold_only
+         or st.session_state.get('scan_market') != selected_market
+     ):
+         st.info("Settings changed. Run a scan to load matching signals.")
+     else:
+         frame = pd.DataFrame(results)
+         long_count = int(frame["Signal"].eq("LONG").sum())
+         short_count = int(frame["Signal"].eq("SHORT").sum())
+         no_trade_count = int(frame["Signal"].eq("NO TRADE").sum())
+         error_count = int(frame["Signal"].eq("DATA ERROR").sum())
+         actionable_count = long_count + short_count + int(frame["Signal"].isin(["WATCH CALL", "WATCH PUT", "CALL BUY", "PUT BUY"]).sum())
+         st.markdown(f'<div class="summary"><span><strong>{len(frame)}</strong>Markets</span><span><strong>{actionable_count}</strong>Candidates</span><span><strong>{no_trade_count}</strong>No trade</span><span><strong>{error_count}</strong>Data errors</span></div>', unsafe_allow_html=True)
+         from maxtrade.presentation import snapshot_status
+         st.html(snapshot_status(st.session_state['scan_time']))
+         if error_count:
+             st.warning("Some markets have unavailable or invalid data. Those rows contain no trade signal.")
+         show_signals(results, "live")
+         with st.expander("Signal assumptions"):
+             st.caption("Price: spot last / futures mark. Entry: completed candle close. Stop/target: 1.5× / 3× ATR. Raw volumes are not comparable across quotes. Fees, funding and slippage are not modeled. Signals are not execution instructions.")
+         st.download_button(
+             "Download scan CSV",
+             data=frame.assign(Product=product, Interval=interval, ScannedAtUTC=st.session_state["scan_time"]).to_csv(index=False).encode("utf-8"),
+             file_name=f"maxtrade-{product.lower()}-{interval}.csv",
+             mime="text/csv",
+             icon=":material/download:",
+         )
+  else:
+     st.markdown('<div class="empty-state"><span class="app-icon" aria-hidden="true">radar</span><strong>No snapshot yet</strong></div>', unsafe_allow_html=True)
 
- if product == 'Options':
-     render_option_chain(currency, 'signals', option_settings)
-
- results = st.session_state.get("scan_results", [])
- if results:
-    if (
-        st.session_state.get("scan_product") != product
-        or st.session_state.get("scan_interval") != interval
-        or st.session_state.get("scan_limit") != limit
-        or st.session_state.get("scan_currency") != currency
-        or st.session_state.get('scan_option_settings') != option_settings
-        or st.session_state.get("scan_gold_only", False) != gold_only
-        or st.session_state.get('scan_market') != selected_market
-    ):
-        st.info("Settings changed. Run a scan to load matching signals.")
-    else:
-        frame = pd.DataFrame(results)
-        long_count = int(frame["Signal"].eq("LONG").sum())
-        short_count = int(frame["Signal"].eq("SHORT").sum())
-        no_trade_count = int(frame["Signal"].eq("NO TRADE").sum())
-        error_count = int(frame["Signal"].eq("DATA ERROR").sum())
-        actionable_count = long_count + short_count + int(frame["Signal"].isin(["WATCH CALL", "WATCH PUT", "CALL BUY", "PUT BUY"]).sum())
-        st.markdown(f'<div class="summary"><span><strong>{len(frame)}</strong>Markets</span><span><strong>{actionable_count}</strong>Candidates</span><span><strong>{no_trade_count}</strong>No trade</span><span><strong>{error_count}</strong>Data errors</span></div>', unsafe_allow_html=True)
-        if product == "Options":
-            watch_count = int(frame["Signal"].isin(["WATCH CALL", "WATCH PUT"]).sum())
-            buy_count = int(frame['Signal'].isin(['CALL BUY', 'PUT BUY']).sum())
-            st.caption(f"Deribit · {buy_count} premium BUY plans · {watch_count} watchlist candidates · no execution")
-        from maxtrade.presentation import snapshot_status
-        st.html(snapshot_status(st.session_state['scan_time']))
-        if error_count:
-            st.warning("Some markets have unavailable or invalid data. Those rows contain no trade signal.")
-        show_signals(results, "live")
-        with st.expander("Signal assumptions"):
-            if product == "Options":
-                st.caption("Deribit perpetual EMA/RSI direction; selected expiry within 3–45 days, absolute delta 0.25–0.75, spread ≤10%, OI ≥10 base coins and positive volume. CALL BUY / PUT BUY: ask entry, bid-anchored Black-Scholes 24h target/stop scenario, zero rate, IV reduced 10%, exit slippage 2%, per-side taker fee min(0.0003 coin, 12.5% of premium). Net reward/risk ≥1.5. Ranked by conditional net return among scanned top-volume contracts in the selected expiry, not probability or guaranteed maximum profit. Review exit at 24h. Native BTC/ETH premiums; USD strikes/underlying. WATCH has no qualifying premium plan. No premium backtest or measured premium accuracy; full premium loss possible.")
-            else:
-                st.caption("Price: spot last / futures mark. Entry: completed candle close. Stop/target: 1.5× / 3× ATR. Raw volumes are not comparable across quotes. Fees, funding and slippage are not modeled. Signals are not execution instructions.")
-        st.download_button(
-            "Download scan CSV",
-            data=frame.assign(Product=product, Interval=interval, ScannedAtUTC=st.session_state["scan_time"]).to_csv(index=False).encode("utf-8"),
-            file_name=f"maxtrade-{product.lower()}-{interval}.csv",
-            mime="text/csv",
-            icon=":material/download:",
-        )
- else:
-    st.markdown('<div class="empty-state"><span class="app-icon" aria-hidden="true">radar</span><strong>No snapshot yet</strong></div>', unsafe_allow_html=True)
 
 with chart_tab:
     if chart_tab.open:
